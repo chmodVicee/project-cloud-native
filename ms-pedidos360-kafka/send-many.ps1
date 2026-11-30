@@ -51,7 +51,7 @@ try {
     if ($probe -eq 0) {
         Write-Host "ERROR: el endpoint $Url no responde." -ForegroundColor Red
         Write-Host '       Verifica que la app esté corriendo y que Kafka esté arriba:' -ForegroundColor Red
-        Write-Host '       docker compose up -d zookeeper kafka' -ForegroundColor Red
+        Write-Host '       docker compose -f docker-compose.kafka.yml up -d zookeeper kafka-1 kafka-2 kafka-3' -ForegroundColor Red
         Write-Host '       cd ms-pedidos360-kafka; .\mvnw spring-boot:run' -ForegroundColor Red
         exit 1
     }

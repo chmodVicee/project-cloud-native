@@ -93,7 +93,7 @@ probe=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$URL" 2>/dev/null)
 if [[ "$probe" == "000" || "$probe" =~ ^5 ]]; then
     echo "ERROR: el endpoint $URL no responde correctamente (HTTP $probe)." >&2
     echo "       Verifica que la app esté corriendo y que Kafka esté arriba:" >&2
-    echo "       docker compose up -d zookeeper kafka && (cd ms-pedidos360-kafka && ./mvnw spring-boot:run)" >&2
+    echo "       docker compose -f docker-compose.kafka.yml up -d zookeeper kafka-1 kafka-2 kafka-3 && (cd ms-pedidos360-kafka && ./mvnw spring-boot:run)" >&2
     exit 1
 fi
 

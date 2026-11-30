@@ -5,23 +5,76 @@ spring:
   application:
     name: ms-pedidos360-kafka
   kafka:
-    # Desde el host se usa localhost:9092; dentro de docker compose el
-    # servicio se declara con KAFKA_BOOTSTRAP_SERVERS=kafka:29092.
-    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Desde el host se usa localhost:9092 (cluster de 3 brokers: 9092/9093/9094);
+    # dentro de docker compose se usan los listeners internos kafka-N:29092.
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # acks=all + idempotencia: el mensaje se confirma cuando lo tienen las
+      # réplicas en sincronía (min.insync.replicas=2 en los topics del pipeline).
+      acks: all
+      # Guía 3.3.2 - Tuning de alto rendimiento: batches de 32KB (default 16KB),
+      # esperar 20ms para llenarlos (default 0) y comprimir con snappy.
+      batch-size: 32KB
+      compression-type: snappy
+      properties:
+        linger.ms: 20
+        enable.idempotence: true
     consumer:
       group-id: ${KAFKA_GROUP_ID:mi-grupo-educativo}
       auto-offset-reset: earliest
       enable-auto-commit: true
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    admin:
+      # Si cambia la configuración de un topic en TopicsConfig (ej. retención), se
+      # aplica al reiniciar el microservicio aunque el topic ya exista.
+      modify-topic-configs: true
+    # Guía 3.2.2 - Kafka Streams. application-id es también el consumer group
+    # del pipeline y el prefijo de sus topics internos (changelog del total).
+    streams:
+      application-id: pedidos360-pipeline
+      replication-factor: ${KAFKA_REPLICATION_FACTOR:3}
+      properties:
+        default.key.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+        # Publica el total por usuario cada 1s (default 30s) para verlo en la demo.
+        commit.interval.ms: 1000
+        # Un JSON corrupto o un error en un paso del pipeline se registra en el log
+        # y se salta el registro, en vez de detener el stream completo.
+        deserialization.exception.handler: org.apache.kafka.streams.errors.LogAndContinueExceptionHandler
+        processing.exception.handler: org.apache.kafka.streams.errors.LogAndContinueProcessingExceptionHandler
 
 # Nombres centralizados del ejemplo (prefijo kafka), igual que messaging.* en orders.
 kafka:
   topic: ${KAFKA_TOPIC:tutorial-particiones}
   group-id: ${KAFKA_GROUP_ID:mi-grupo-educativo}
+
+# Pipeline de pedidos (guía 3.2.2) y prueba de carga (guía 3.3.2).
+pedidos:
+  topics:
+    particiones: 3
+    replicas: ${KAFKA_REPLICATION_FACTOR:3}
+    min-insync-replicas: ${KAFKA_MIN_INSYNC_REPLICAS:2}
+    eventos: pedidos-eventos
+    alertas: pedidos-alertas
+    totales: pedidos-totales-usuario
+    carga: pedidos-carga
+  reglas:
+    # Pedidos bajo este monto (CLP) se ignoran; sobre los umbrales generan alerta.
+    monto-minimo: 1000
+    umbral-alerta-media: 200000
+    umbral-alerta-alta: 500000
+    # Tipo de cambio simulado para el enriquecimiento (1 USD = 950 CLP).
+    tipo-cambio-usd: 950
+  alertas:
+    group-id: notificaciones-alertas-group
+  carga:
+    group-id: analitica-pedidos-group
+    # 10ms por mensaje = máx. 100 msg/s por consumidor: provoca consumer lag.
+    retardo-ms: 10
+    # Consumidores del grupo en esta instancia (máx. útil = particiones = 3).
+    concurrencia: ${CARGA_CONCURRENCIA:1}
 
 logging:
   level:

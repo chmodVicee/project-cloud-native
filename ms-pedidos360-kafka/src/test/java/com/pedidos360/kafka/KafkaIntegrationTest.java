@@ -29,7 +29,11 @@ import static org.awaitility.Awaitility.await;
 @SpringBootTest(properties = {
         "spring.kafka.bootstrap-servers=${spring.embedded.kafka.brokers}",
         "kafka.topic=tutorial-particiones",
-        "kafka.group-id=mi-grupo-educativo-test"
+        "kafka.group-id=mi-grupo-educativo-test",
+        // El broker embebido es uno solo: los topics del pipeline se crean con 1 réplica
+        "pedidos.topics.replicas=1",
+        "spring.kafka.streams.replication-factor=1",
+        "spring.kafka.streams.auto-startup=false"
 })
 @EmbeddedKafka(partitions = 3, topics = "tutorial-particiones")
 class KafkaIntegrationTest {

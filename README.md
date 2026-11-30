@@ -33,10 +33,10 @@ Microsoft Entra ID (Usuarios + Roles)
 | **ms-pedidos360-catalog**  | 8081         | `catalog_db`| CRUD de categorías y productos, control de stock |
 | **ms-pedidos360-orders**   | 8082         | `orders_db` | Órdenes, estados y descuento de stock contra el catálogo |
 | **ms-pedidos360-rabbit-admin** | 8084     | -           | API REST para crear/eliminar colas, exchanges y bindings de RabbitMQ |
-| **ms-pedidos360-kafka**    | 8888         | -           | Actividad 3.2.1: productor REST y consumidor Kafka con scripts de carga ([guía](README-kafka.md)) |
+| **ms-pedidos360-kafka**    | 8888         | -           | Productor/consumidor Kafka (3.2.1), pipeline de pedidos con Kafka Streams (3.2.2) y tuning/pruebas de carga (3.3.2) ([guía](README-kafka.md)) |
 | **RabbitMQ** (cluster de 3 nodos) | 5672-5674 / 15672-15674 | - | Broker de mensajería asíncrona con colas quorum replicadas (AMQP + consola web por nodo) |
 | **Pub/Sub emulator**       | 8085         | -           | Emulador local de Google Cloud Pub/Sub (sin credenciales de GCP) |
-| **Kafka + ZooKeeper**      | 9092 / 2181  | -           | Broker de la actividad Kafka 3.2.1 (UI en `http://localhost:8086`) |
+| **Kafka** (cluster de 3 brokers) + ZooKeeper | 9092-9094 / 2181 | - | Topics con 3 particiones y 3 réplicas, definido en `docker-compose.kafka.yml` (UI en `http://localhost:8086`) |
 
 **Tecnologías:** Java 21 · Spring Boot · PostgreSQL · RabbitMQ · Kafka · Google Cloud Pub/Sub · JWT · React + Vite · Maven · Docker / Docker Compose · AWS (API Gateway, ALB, ECR, ECS Fargate, CloudFormation)
 
@@ -62,7 +62,7 @@ Una vez arriba:
 * Catálogo (vía BFF): `http://localhost:8080/api/catalog/products`
 * Consolas de RabbitMQ (una por nodo): `http://localhost:15672`, `http://localhost:15673` y `http://localhost:15674` (usuario/clave = `RABBITMQ_USER` / `RABBITMQ_PASSWORD`). Cualquiera muestra el cluster completo.
 * Los puertos 8081, 8082, 8083 y 8084 se exponen únicamente para depuración; la aplicación debe consumir siempre el 8080.
-* Actividad Kafka 3.2.1: endpoint `http://localhost:8888/api/kafka/send` y Kafka UI `http://localhost:8086` (ver [README-kafka.md](README-kafka.md)).
+* Kafka: endpoints en `http://localhost:8888/api/kafka/...` y Kafka UI `http://localhost:8086` (ver [README-kafka.md](README-kafka.md)). La plataforma Kafka está en `docker-compose.kafka.yml` (incluido por el compose principal) y se puede levantar sola, por ejemplo en EC2 ([deploy/aws-ec2](deploy/aws-ec2/README.md)).
 
 > Las variables requeridas en `.env`: `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`, `JWT_SECRET`. `SPA_BASE_URL` define hacia dónde redirige el backend tras el login OAuth2 (por defecto `http://localhost:4200`).
 
@@ -77,7 +77,7 @@ docker-compose down
 
 ## Ejecución local (sin Docker)
 
-Cada microservicio de negocio necesita PostgreSQL con su base de datos (`users_db`, `catalog_db`, `orders_db`); `orders` y `rabbit-admin` necesitan además el cluster de RabbitMQ (`docker-compose up -d rabbitmq-1 rabbitmq-2 rabbitmq-3 pubsub-emulator`). `ms-pedidos360-kafka` solo necesita Kafka (`docker-compose up -d zookeeper kafka`). Requiere un archivo `.env` en cada carpeta usando su `.env-example` (ver [README-kafka.md](README-kafka.md) para el ejemplo Kafka):
+Cada microservicio de negocio necesita PostgreSQL con su base de datos (`users_db`, `catalog_db`, `orders_db`); `orders` y `rabbit-admin` necesitan además el cluster de RabbitMQ (`docker-compose up -d rabbitmq-1 rabbitmq-2 rabbitmq-3 pubsub-emulator`). `ms-pedidos360-kafka` solo necesita Kafka (`docker-compose -f docker-compose.kafka.yml up -d zookeeper kafka-1 kafka-2 kafka-3 kafka-ui`). Requiere un archivo `.env` en cada carpeta usando su `.env-example` (ver [README-kafka.md](README-kafka.md) para el ejemplo Kafka):
 
 ```bash
 cd ms-pedidos360-users && ./mvnw spring-boot:run      # puerto 8083

@@ -1,22 +1,29 @@
-# Actividad Kafka 3.2.1 — productor, consumidor y scripts de carga
+# Kafka en Pedidos360 — productor/consumidor, pipeline de eventos y tuning
 
-Microservicio `ms-pedidos360-kafka` de Pedidos360: un endpoint REST publica mensajes
-en un topic Kafka y un `@KafkaListener` los consume mostrando partición, offset y key.
-Incluye scripts para enviar muchos mensajes y comprobar el reparto por particiones.
+Microservicio `ms-pedidos360-kafka` y plataforma Kafka (`docker-compose.kafka.yml`):
 
-> Esta guía es independiente de RabbitMQ / GCP Pub-Sub (`README-rabbitmq.md`): no
-> modifica `orders` ni usa Kafka Streams (eso pertenece a la guía 3.2.2).
+| Guía | Qué agrega |
+| --- | --- |
+| **3.2.1** Productor/consumidor | Endpoint REST que publica texto en `tutorial-particiones` y un `@KafkaListener` que muestra partición, offset y key. Scripts de carga `send-many`. |
+| **3.2.2** Pipeline end-to-end | Pipeline con **Kafka Streams**: pedidos → filtro → enriquecimiento (USD) → detección de pedidos sospechosos → alertas, y total gastado por usuario en tiempo real. |
+| **3.3.2** Tuning y pruebas de carga | Productor de alto rendimiento (`batch.size`, `linger.ms`, `snappy`), retención por topic, generador de carga y consumidor lento para provocar y resolver **consumer lag**. |
+
+> Kafka complementa la arquitectura sin tocar RabbitMQ / Pub-Sub (`README-rabbitmq.md`):
+> `orders` sigue igual y el cluster Kafka es independiente.
 
 ---
 
 ## Índice
 
 - [Arquitectura](#arquitectura)
-- [Requisitos](#requisitos)
+- [Cluster de 3 brokers y topics](#cluster-de-3-brokers-y-topics)
 - [Cómo levantar el entorno](#cómo-levantar-el-entorno)
-- [Endpoints](#endpoints)
-- [Scripts de carga](#scripts-de-carga)
-- [Cómo ver los resultados](#cómo-ver-los-resultados)
+- [Guía 3.2.1: productor y consumidor](#guía-321-productor-y-consumidor)
+- [Guía 3.2.2: pipeline de pedidos](#guía-322-pipeline-de-pedidos)
+- [Guía 3.3.2: tuning y pruebas de carga](#guía-332-tuning-y-pruebas-de-carga)
+- [Manejo de errores](#manejo-de-errores)
+- [Demo de la presentación](#demo-de-la-presentación)
+- [Comandos útiles](#comandos-útiles)
 - [Problemas comunes](#problemas-comunes)
 - [Estructura del microservicio](#estructura-del-microservicio)
 
@@ -25,186 +32,285 @@ Incluye scripts para enviar muchos mensajes y comprobar el reparto por particion
 ## Arquitectura
 
 ```
-Cliente (curl / script)
-        │  POST o GET /api/kafka/send?message=...&key=...
-        ▼
-KafkaController ──► KafkaMessageProducer ──► KafkaTemplate.send(topic, key, message)
-                                                    │
-                                                    ▼
-                       broker Kafka (docker) ──► topic: tutorial-particiones (3 particiones)
-                                                    │
-                                                    ▼
-                       KafkaMessageConsumer (@KafkaListener, group: mi-grupo-educativo)
-                                                    │
-                                                    ▼
-                              log de ms-pedidos360-kafka
+                       ┌────────────── ms-pedidos360-kafka (:8888) ───────────────┐
+POST /api/kafka/pedidos│ PedidoEventoProducer ──► pedidos-eventos                 │
+                       │                              │                           │
+                       │   Kafka Streams (pedidos360-pipeline)                    │
+                       │     filtro ─► enriquecer ─┬─► detectar ─► pedidos-alertas ──► AlertaPedidoConsumer
+                       │                           └─► total     ─► pedidos-totales-usuario
+                       │                                                          │
+GET /api/kafka/carga/  │ CargaPedidosProducer ──► pedidos-carga ──► CargaPedidosConsumer (lento)
+         start         │                                                          │
+GET|POST /api/kafka/send KafkaMessageProducer ──► tutorial-particiones ──► KafkaMessageConsumer
+                       └──────────────────────────────────────────────────────────┘
+                                  ▲ cluster: kafka-1, kafka-2, kafka-3 + ZooKeeper
 ```
 
 | Elemento | Valor |
 | --- | --- |
-| Topic | `tutorial-particiones` |
-| Particiones | 3 (ver nota más abajo) |
-| Grupo de consumidores | `mi-grupo-educativo` |
 | Puerto de la app | `8888` |
-| Kafka (host / contenedores) | `localhost:9092` / `kafka:29092` |
+| Kafka desde el host | `localhost:9092`, `localhost:9093`, `localhost:9094` |
+| Kafka entre contenedores | `kafka-1:29092`, `kafka-2:29092`, `kafka-3:29092` |
 | Kafka UI | `http://localhost:8086` (el 8080 lo usa el BFF) |
 | ZooKeeper | `localhost:2181` |
 
-La `key` define la partición destino mediante el hash `murmur2` de Kafka: la misma
-key siempre cae en la misma partición. Si se omite, Kafka reparte por round-robin.
-
 ---
 
-## Requisitos
+## Cluster de 3 brokers y topics
 
-- Java 21 y Maven (o el `./mvnw` incluido en el microservicio).
-- Docker + Docker Compose.
-- Variables de entorno del repo: `cp .env.example .env` (el compose las necesita
-  aunque solo levantes Kafka).
+`docker-compose.kafka.yml` levanta 3 brokers. Con 3 réplicas por partición y
+`min.insync.replicas=2`, un productor con `acks=all` sigue escribiendo aunque caiga
+un broker, y no se pierde lo confirmado.
+
+Los topics los crea el microservicio al arrancar (`config/TopicsConfig.java`), con
+la configuración ajustada a cada flujo:
+
+| Topic | Particiones | Réplicas | Cleanup | Retención | Uso |
+| --- | --- | --- | --- | --- | --- |
+| `pedidos-eventos` | 3 | 3 | delete | 7 días | Entrada del pipeline (se puede reprocesar) |
+| `pedidos-alertas` | 3 | 3 | delete | 30 días | Alertas de pedidos sospechosos (auditoría) |
+| `pedidos-totales-usuario` | 3 | 3 | **compact** | último valor por usuario | Total acumulado por usuario |
+| `pedidos-carga` | 3 | 3 | delete | **5 min o 50MB por partición**, segmentos de 1MB | Prueba de carga (guía 3.3.2) |
+| `tutorial-particiones` | 3 | 3 | delete | default (7 días) | Actividad 3.2.1 (auto-creado) |
+
+Kafka Streams crea además sus topics internos (`pedidos360-pipeline-totales-por-usuario-changelog`),
+también con replication factor 3 (`spring.kafka.streams.replication-factor`).
+
+Consumer groups:
+
+| Grupo | Topic | Rol |
+| --- | --- | --- |
+| `pedidos360-pipeline` | `pedidos-eventos` | Kafka Streams (application-id) |
+| `notificaciones-alertas-group` | `pedidos-alertas` | Notifica alertas al admin |
+| `analitica-pedidos-group` | `pedidos-carga` | Consumidor lento de la prueba de carga |
+| `mi-grupo-educativo` | `tutorial-particiones` | Consumidor de la actividad 3.2.1 |
+
+Como cada flujo usa un grupo distinto, todos reciben sus mensajes de forma
+independiente; dentro de un grupo, las 3 particiones se reparten entre sus consumidores.
 
 ---
 
 ## Cómo levantar el entorno
 
-**1. Infraestructura y microservicio (todo desde la raíz del repo):**
+Requisitos: Java 21, Docker + Docker Compose (v2.20 o superior, por `include`).
+
+**Solo la plataforma Kafka** (desde la raíz del repo):
 
 ```bash
-cp .env.example .env          # si aún no existe
-docker-compose up -d zookeeper kafka kafka-ui ms-pedidos360-kafka
+docker compose -f docker-compose.kafka.yml up -d --build
+docker compose -f docker-compose.kafka.yml ps     # los 3 brokers deben quedar "healthy"
 ```
 
-**2. (Opcional) Crear el topic con 3 particiones antes del primer mensaje:**
+**Todo Pedidos360**: `docker-compose up --build` (el compose principal incluye
+`docker-compose.kafka.yml`).
 
-El broker tiene `KAFKA_AUTO_CREATE_TOPICS_ENABLE=true`, por lo que el topic se crea
-solo. Si quieres ver el reparto en 3 particiones como en la guía, créalo antes de
-enviar mensajes:
-
-```bash
-docker compose exec kafka kafka-topics --create \
-  --topic tutorial-particiones --partitions 3 --replication-factor 1 \
-  --if-not-exists --bootstrap-server localhost:29092
-```
-
-**3. O ejecutar el microservicio en local (sin contenedor de la app):**
+**El microservicio fuera de Docker** (con los brokers ya arriba):
 
 ```bash
+docker compose -f docker-compose.kafka.yml up -d zookeeper kafka-1 kafka-2 kafka-3 kafka-ui
 cd ms-pedidos360-kafka
 cp .env-example .env
 ./mvnw spring-boot:run
 ```
 
-**4. Comprobar que responde** (da HTTP 400 porque falta `message`, pero confirma
-que la app está arriba):
-
-```bash
-curl -i http://localhost:8888/api/kafka/send
-```
+**En la nube (EC2):** ver [deploy/aws-ec2/README.md](deploy/aws-ec2/README.md).
 
 ---
 
-## Endpoints
+## Guía 3.2.1: productor y consumidor
 
 | Método | Ruta | Parámetros | Descripción |
 | --- | --- | --- | --- |
-| `POST` / `GET` | `/api/kafka/send` | `message` (obligatorio), `key` (opcional) | Publica un mensaje en el topic. |
-
-Ejemplos:
+| `POST` / `GET` | `/api/kafka/send` | `message` (obligatorio), `key` (opcional) | Publica un mensaje de texto en `tutorial-particiones`. |
 
 ```bash
 curl -X POST "http://localhost:8888/api/kafka/send?message=hola&key=orden-1"
-curl "http://localhost:8888/api/kafka/send?message=Paso1&key=orden-555"
-```
-
-Respuesta:
-
-```
-Mensaje enviado: hola | Key: orden-1
-```
-
----
-
-## Scripts de carga
-
-Están en `ms-pedidos360-kafka/`. Generan keys rotativas (`orden-0`, `orden-1`, ...),
-reenvían N peticiones al endpoint y muestran total, OK, fallidos, tiempo y msg/s.
-
-### Linux / macOS / Git Bash / WSL (`send-many.sh`)
-
-```bash
-cd ms-pedidos360-kafka
-chmod +x send-many.sh          # solo la primera vez
-./send-many.sh                 # 100 mensajes, secuencial
-./send-many.sh 500             # 500 mensajes
-./send-many.sh 1000 20         # 1000 mensajes con 20 peticiones en paralelo
-```
-
-Variables de entorno opcionales:
-
-| Variable | Default | Descripción |
-| --- | --- | --- |
-| `URL` | `http://localhost:8888/api/kafka/send` | Endpoint destino |
-| `COUNT` | `100` | Cantidad de mensajes |
-| `PARALLEL` | `1` | Peticiones simultáneas |
-| `KEY_POOL` | `12` | Keys distintas (reparto entre particiones) |
-| `KEY_PREFIX` / `MSG_PREFIX` | `orden` / `mensaje` | Prefijos de key y mensaje |
-| `METHOD` | `POST` | `GET` o `POST` |
-| `TIMEOUT` | `15` | Timeout por petición (segundos) |
-| `DELAY` | `0` | Segundos de espera entre envíos por worker |
-| `VERBOSE` | `0` | `1` muestra cada petición |
-
-Ejemplos: `PARALLEL=10 ./send-many.sh 2000`, `KEY_POOL=3 PARALLEL=5 ./send-many.sh 300`,
-`METHOD=GET ./send-many.sh 50`.
-
-### Windows PowerShell (`send-many.ps1`)
-
-```powershell
-cd ms-pedidos360-kafka
-.\send-many.ps1                          # 100 mensajes, secuencial
-.\send-many.ps1 -Count 500
-.\send-many.ps1 -Count 1000 -Parallel 20 # -Parallel requiere PowerShell 7+
-```
-
-Si la política de ejecución lo bloquea:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\send-many.ps1 -Count 500
-```
-
-Parámetros: `-Count`, `-Parallel`, `-Url`, `-KeyPool`, `-KeyPrefix`, `-MsgPrefix`,
-`-Method`, `-Timeout`, `-VerboseOut` (mismos valores por defecto que el script bash).
-
----
-
-## Cómo ver los resultados
-
-**1. Log del consumidor:** cada mensaje aparece con su partición, offset y key:
-
-```bash
 docker logs -f ms-pedidos360-kafka | grep "MENSAJE RECIBIDO"
 ```
 
-**2. Kafka UI:** `http://localhost:8086` → topic `tutorial-particiones` → mensajes.
+La `key` define la partición (hash `murmur2`): la misma key siempre cae en la misma
+partición. Sin key, Kafka reparte por round-robin.
 
-**3. Consola de Kafka dentro del contenedor:**
+### Scripts de carga (`ms-pedidos360-kafka/send-many.*`)
 
-```bash
-docker compose exec kafka kafka-console-consumer.sh \
-  --bootstrap-server localhost:29092 --topic tutorial-particiones \
-  --from-beginning --property print.key=true --property print.partition=true
-```
-
-**4. Offsets por partición y lag del grupo de consumidores:**
+Reenvían N peticiones al endpoint con keys rotativas y muestran total, OK, fallidos,
+tiempo y msg/s.
 
 ```bash
-docker compose exec kafka kafka-get-offsets \
-  --bootstrap-server localhost:29092 --topic tutorial-particiones
-
-docker compose exec kafka kafka-consumer-groups --bootstrap-server localhost:29092 \
-  --describe --group mi-grupo-educativo
+cd ms-pedidos360-kafka
+./send-many.sh 1000 20                    # Linux/macOS/Git Bash: 1000 mensajes, 20 en paralelo
+.\send-many.ps1 -Count 1000 -Parallel 20  # PowerShell 7+
 ```
 
-> `kafka.tools.GetOffsetShell` (usado en el README del repo original) no está disponible
-> en las imágenes `confluentinc/cp-kafka:7.5.0`; usa `kafka-get-offsets` como arriba.
+Variables (bash) / parámetros (PowerShell): `URL`/`-Url`, `COUNT`/`-Count`,
+`PARALLEL`/`-Parallel`, `KEY_POOL`/`-KeyPool`, `KEY_PREFIX`/`-KeyPrefix`,
+`MSG_PREFIX`/`-MsgPrefix`, `METHOD`/`-Method`, `TIMEOUT`/`-Timeout`, `DELAY`, `VERBOSE`/`-VerboseOut`.
+
+---
+
+## Guía 3.2.2: pipeline de pedidos
+
+Adaptación del pipeline bancario de la guía a pedidos de Pedidos360
+(`pipeline/PedidosPipelineTopology.java`; las reglas están en
+`service/PedidoAnalisisService.java`):
+
+| Paso de la guía | En Pedidos360 |
+| --- | --- |
+| Entrada: transacción cruda | `PedidoEvento` (JSON) en `pedidos-eventos`, key = usuario |
+| Filtro: ignorar montos < $10 | Ignorar pedidos < **$1.000 CLP** (o con datos incompletos) |
+| Enriquecimiento: convertir a USD | Agrega `montoUsd` (1 USD = 950 CLP, simulado) |
+| Detección: > $10.000 → sospechosa | > **$200.000** → alerta `MEDIA`; > **$500.000** → alerta `ALTA` |
+| Agregación: total por usuario | `TotalUsuario` (total + cantidad) en `pedidos-totales-usuario` |
+| Salida: topic de alertas | `AlertaPedido` (JSON) en `pedidos-alertas` → `AlertaPedidoConsumer` |
+
+Los umbrales están en `application.yaml` (`pedidos.reglas.*`).
+
+**Endpoint:** `POST /api/kafka/pedidos`. Valida el body (400 si falta un campo o el
+monto no es positivo), espera la confirmación del broker y responde en qué partición
+y offset quedó el pedido.
+
+```bash
+# Pedido normal: se procesa y suma al total, sin alerta
+curl -X POST http://localhost:8888/api/kafka/pedidos -H "Content-Type: application/json" \
+  -d '{"pedidoId":"P-1001","usuario":"juan","monto":45000,"canal":"web"}'
+
+# Pedido sospechoso: genera alerta ALTA
+curl -X POST http://localhost:8888/api/kafka/pedidos -H "Content-Type: application/json" \
+  -d '{"pedidoId":"P-1002","usuario":"juan","monto":750000,"canal":"app"}'
+
+# Pedido bajo el mínimo: el filtro lo descarta (no hay log de procesamiento)
+curl -X POST http://localhost:8888/api/kafka/pedidos -H "Content-Type: application/json" \
+  -d '{"pedidoId":"P-1003","usuario":"juan","monto":500,"canal":"tienda"}'
+```
+
+En PowerShell:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:8888/api/kafka/pedidos -ContentType "application/json" `
+  -Body '{"pedidoId":"P-1002","usuario":"juan","monto":750000,"canal":"app"}'
+```
+
+Log esperado (`docker logs -f ms-pedidos360-kafka`):
+
+```
+PEDIDO PUBLICADO | topic=pedidos-eventos | particion=1 | offset=3 | pedido=P-1002 | usuario=juan
+PEDIDO PROCESADO | pedido=P-1002 | usuario=juan | monto=750000 CLP (789.47 USD)
+ALERTA GENERADA | severidad=ALTA | pedido=P-1002 | Pedido inusualmente alto en canal app
+TOTAL ACUMULADO | usuario=juan | total=795000 CLP | pedidos=2
+ALERTA RECIBIDA | particion=1 | offset=0 | pedido=P-1002
+NOTIFICACION ADMIN | severidad=ALTA | pedido=P-1002 | usuario=juan | monto=750000 CLP | ...
+```
+
+En Kafka UI → *Topics* → `pedidos-alertas` → *Messages*:
+
+```json
+{"pedidoId":"P-1002","usuario":"juan","monto":750000,"motivo":"Pedido inusualmente alto en canal app","severidad":"ALTA","timestamp":1764525600000}
+```
+
+---
+
+## Guía 3.3.2: tuning y pruebas de carga
+
+### Tuning del productor (`application.yaml`, `spring.kafka.producer`)
+
+| Parámetro | Default | Valor | Efecto |
+| --- | --- | --- | --- |
+| `batch.size` | 16 KB | **32 KB** | Menos peticiones de red, mayor throughput |
+| `linger.ms` | 0 ms | **20 ms** | Pequeña latencia extra, pero los batches se llenan mejor |
+| `compression.type` | none | **snappy** | Menos bytes en red y disco con poco costo de CPU |
+| `acks` | all | **all** + idempotencia | Confirmación de las réplicas en sincronía, sin duplicados |
+
+### Tuning de la retención (topic `pedidos-carga`)
+
+La guía configura la retención en el broker (afecta a **todos** los topics). Aquí se
+aplica solo al topic de carga, para no borrar pedidos ni alertas:
+
+| Parámetro | Default | Valor | Efecto |
+| --- | --- | --- | --- |
+| `retention.ms` | 7 días | **5 min** | Kafka borra los mensajes viejos aunque nadie los haya leído |
+| `retention.bytes` | -1 (infinito) | **50 MB** por partición | Protege el disco ante ráfagas |
+| `segment.bytes` | 1 GB | **1 MB** | Solo se borran segmentos cerrados: con 1GB la retención no se vería |
+| `log.retention.check.interval.ms` (broker) | 5 min | **1 min** | Revisa más seguido qué borrar |
+
+### Prueba de carga y consumer lag
+
+```bash
+curl "http://localhost:8888/api/kafka/carga/start?count=100000"
+# Carga completada: 100000 mensajes enviados en 1800 ms. Throughput: 55555.56 msg/sec
+```
+
+El productor envía miles de mensajes por segundo; `CargaPedidosConsumer` procesa
+como máximo 100 por segundo (10ms por mensaje). En Kafka UI → *Consumers* →
+`analitica-pedidos-group` la columna **Lag** sube (ej. 95.000) y baja lentamente.
+
+**Resolver el lag:** el topic tiene 3 particiones, así que hasta 3 consumidores del
+mismo grupo se reparten la carga. Subir la concurrencia y reiniciar:
+
+```bash
+CARGA_CONCURRENCIA=3 docker compose -f docker-compose.kafka.yml up -d ms-pedidos360-kafka
+```
+
+En Kafka UI el grupo pasa a tener 3 miembros (uno por partición) y el lag baja unas
+3 veces más rápido.
+
+**Probar la retención:** enviar una carga grande (`count=500000`), esperar ~5 minutos
+y ver en *Topics* → `pedidos-carga` que el tamaño baja y los offsets iniciales avanzan.
+
+---
+
+## Manejo de errores
+
+| Dónde | Estrategia |
+| --- | --- |
+| Pipeline (Kafka Streams) | `LogAndContinueExceptionHandler`: un JSON corrupto se registra en el log y se salta. `LogAndContinueProcessingExceptionHandler`: un error en un paso del pipeline no detiene el stream. El filtro descarta eventos incompletos. |
+| `AlertaPedidoConsumer` | `ErrorHandlingDeserializer` + validación del DTO (`@Valid`): un payload ilegible o incompleto no se reintenta, se registra y se continúa. |
+| Todos los `@KafkaListener` | `DefaultErrorHandler`: 2 reintentos separados por 1s; luego registra `MENSAJE DESCARTADO` con topic, partición, offset y key. |
+| Endpoint de pedidos | 400 si el body no es válido; 503 si Kafka no confirma en 10s. |
+
+---
+
+## Demo de la presentación
+
+1. **Compose en la nube**: por SSH en la EC2, `docker compose -f docker-compose.kafka.yml ps`.
+2. **Kafka UI** (`http://<host>:8086`): *Brokers* con 3 brokers; *Topics* con
+   `pedidos-eventos` y `pedidos-alertas` en 3 particiones y replication factor 3.
+   Para crear un topic en vivo: *Add a Topic* → particiones 3, replication factor 3,
+   `min.insync.replicas` 2.
+3. **Pipeline**: los 3 `curl` de la [guía 3.2.2](#guía-322-pipeline-de-pedidos); ver la
+   alerta en `pedidos-alertas` → *Messages* y el total en `pedidos-totales-usuario`.
+4. **Carga y lag**: `carga/start?count=100000` y mostrar el lag en *Consumers*.
+5. **Tolerancia a fallos** (opcional): `docker stop pedidos360-kafka-2` y volver a
+   enviar un pedido: se publica igual (quedan 2 réplicas en sincronía).
+   `docker start pedidos360-kafka-2` para recuperarlo.
+
+---
+
+## Comandos útiles
+
+```bash
+# Detalle de un topic: líder, réplicas e ISR por partición
+docker compose -f docker-compose.kafka.yml exec kafka-1 kafka-topics \
+  --bootstrap-server localhost:29092 --describe --topic pedidos-eventos
+
+# Crear un topic con 3 particiones y 3 réplicas por consola
+docker compose -f docker-compose.kafka.yml exec kafka-1 kafka-topics --create \
+  --bootstrap-server localhost:29092 --topic mi-topic --partitions 3 --replication-factor 3 \
+  --config min.insync.replicas=2 --if-not-exists
+
+# Leer un topic desde el inicio mostrando key y partición
+docker compose -f docker-compose.kafka.yml exec kafka-1 kafka-console-consumer \
+  --bootstrap-server localhost:29092 --topic pedidos-alertas --from-beginning \
+  --property print.key=true --property print.partition=true
+
+# Offsets por partición y lag de un grupo
+docker compose -f docker-compose.kafka.yml exec kafka-1 kafka-get-offsets \
+  --bootstrap-server localhost:29092 --topic pedidos-carga
+docker compose -f docker-compose.kafka.yml exec kafka-1 kafka-consumer-groups \
+  --bootstrap-server localhost:29092 --describe --group analitica-pedidos-group
+```
+
+> `kafka.tools.GetOffsetShell` no está en las imágenes `confluentinc/cp-kafka:7.5.0`;
+> usa `kafka-get-offsets`.
 
 ---
 
@@ -212,12 +318,12 @@ docker compose exec kafka kafka-consumer-groups --bootstrap-server localhost:290
 
 | Síntoma | Solución |
 | --- | --- |
-| El endpoint no responde | Verifica `docker ps` y que `ms-pedidos360-kafka` esté arriba en 8888. |
-| `Connection refused` a `localhost:9092` | El broker tarda en arrancar; espera el healthcheck o usa `docker compose up -d kafka`. |
-| `Unknown topic` o no llegan mensajes | El topic se crea solo; créalo con 3 particiones con el comando de arriba. |
-| `TimeoutException` al publicar | Revisa los `advertised.listeners`: dentro de Docker el cliente debe usar `kafka:29092`, no `localhost:9092`. |
-| No se ve el reparto por particiones | Usa varias keys (`KEY_POOL>1`) y crea el topic con 3 particiones antes de enviar. |
-| No aparecen logs internos de Spring Kafka | `logging.level.org.springframework.kafka` está en `WARN`; cámbialo a `DEBUG` solo si necesitas depurar el framework. El `MENSAJE RECIBIDO` del consumidor siempre se registra en INFO. |
+| El endpoint no responde | `docker compose -f docker-compose.kafka.yml ps`: el microservicio espera a que los 3 brokers estén `healthy`. |
+| `NOT_ENOUGH_REPLICAS` al publicar | Hay menos de 2 brokers vivos (`min.insync.replicas=2`); levanta los que falten. |
+| `Replication factor: 3 larger than available brokers` | Algún broker no arrancó; revisa `docker logs pedidos360-kafka-N`. |
+| El total por usuario tarda en aparecer | Kafka Streams publica cada `commit.interval.ms` (1s). |
+| `TimeoutException` desde el host | Fuera de Docker usa `localhost:9092,9093,9094`; dentro, `kafka-N:29092`. En EC2 revisa `KAFKA_PUBLIC_HOST`. |
+| `UnsatisfiedLinkError` de snappy | La imagen debe ser glibc (`eclipse-temurin:21-jre`, no alpine). |
 | Conflicto de puerto 8080 | La UI está en 8086; 8080 pertenece al BFF. |
 
 ---
@@ -226,22 +332,27 @@ docker compose exec kafka kafka-consumer-groups --bootstrap-server localhost:290
 
 ```
 ms-pedidos360-kafka/
-├── pom.xml                    # Spring Boot 4.1.1, Java 21, starters webmvc/kafka/validation
-├── Dockerfile                 # build Maven -> JRE 21 (EXPOSE 8888)
-├── mvnw / .mvn/               # Maven Wrapper (igual que los otros microservicios)
-├── .env-example               # KAFKA_BOOTSTRAP_SERVERS / TOPIC / GROUP_ID
-├── send-many.sh               # script de carga (Linux/macOS/Git Bash/WSL)
-├── send-many.ps1              # script de carga (Windows PowerShell)
+├── pom.xml                    # Spring Boot 4.1.1, Java 21, kafka, kafka-streams, validation
+├── Dockerfile                 # build Maven -> JRE 21 (glibc, por snappy)
+├── .env-example               # bootstrap servers, réplicas, concurrencia de carga
+├── send-many.sh / .ps1        # scripts de carga de la actividad 3.2.1
 └── src/main/java/com/pedidos360/kafka/
-    ├── KafkaApplication.java
-    ├── config/{KafkaConfig,KafkaProperties}.java
-    ├── controller/KafkaController.java
-    ├── producer/KafkaMessageProducer.java
-    └── consumer/KafkaMessageConsumer.java
+    ├── config/
+    │   ├── KafkaConfig.java              # templates String y JSON, error handler, validación
+    │   ├── TopicsConfig.java             # topics con particiones, réplicas y retención
+    │   ├── KafkaProperties.java          # topic/grupo de la actividad 3.2.1
+    │   └── PedidosKafkaProperties.java   # topics, reglas y consumidores (prefijo pedidos)
+    ├── dto/                              # PedidoEvento, AlertaPedido, TotalUsuario
+    ├── pipeline/PedidosPipelineTopology.java   # Kafka Streams (3.2.2)
+    ├── service/                          # PedidoAnalisisService, NotificacionAlertaService
+    ├── producer/                         # KafkaMessageProducer, PedidoEventoProducer, CargaPedidosProducer
+    ├── consumer/                         # KafkaMessageConsumer, AlertaPedidoConsumer, CargaPedidosConsumer
+    └── controller/                       # KafkaController, PedidosPipelineController, CargaController
 ```
 
-Tests (8): `KafkaApplicationTests`, `KafkaControllerTest`, `KafkaMessageProducerTest`,
-`KafkaMessageConsumerTest` y `KafkaIntegrationTest` (broker embebido con 3 particiones).
+Tests (19): reglas del pipeline, topología completa con `TopologyTestDriver` (incluye
+JSON corrupto), productores, consumidor, controlador, carga del contexto e
+integración con broker embebido.
 
 ```bash
 cd ms-pedidos360-kafka && ./mvnw test

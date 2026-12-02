@@ -1,7 +1,7 @@
 package com.pedidos360.bff.config;
 
+import com.pedidos360.bff.security.AuthenticatedUser;
 import com.pedidos360.bff.security.JwtService;
-import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -47,6 +47,9 @@ public class ProxyForwardFilter extends OncePerRequestFilter {
     @Value("${services.rabbit-admin-url}")
     private String rabbitAdminUrl;
 
+    @Value("${services.kafka-admin-url}")
+    private String kafkaAdminUrl;
+
     @Value("${public.base-url}")
     private String publicBaseUrl;
 
@@ -67,13 +70,12 @@ public class ProxyForwardFilter extends OncePerRequestFilter {
 
         String userEmail = null;
         if (target.requiresAuth()) {
-            Claims claims = authenticate(request, response);
-            if (claims == null) {
+            AuthenticatedUser user = authenticate(request, response);
+            if (user == null) {
                 return;
             }
-            userEmail = claims.getSubject();
-            String role = claims.get("role", String.class);
-            if (target.requiresAdmin() && !"ADMIN".equals(role)) {
+            userEmail = user.subject();
+            if (target.requiresAdmin() && !user.isAdmin()) {
                 writeJson(response, HttpStatus.FORBIDDEN, "{\"error\":\"No tienes permisos para esta operación\"}");
                 return;
             }
@@ -82,7 +84,7 @@ public class ProxyForwardFilter extends OncePerRequestFilter {
         forward(request, response, target, userEmail);
     }
 
-    private Claims authenticate(HttpServletRequest request, HttpServletResponse response) throws IOException {
+    private AuthenticatedUser authenticate(HttpServletRequest request, HttpServletResponse response) throws IOException {
         String header = request.getHeader(HttpHeaders.AUTHORIZATION);
         if (header == null || !header.startsWith("Bearer ")) {
             writeJson(response, HttpStatus.UNAUTHORIZED, "{\"error\":\"Token JWT requerido\"}");
@@ -209,6 +211,10 @@ public class ProxyForwardFilter extends OncePerRequestFilter {
         }
         if (path.startsWith("/api/rabbit")) {
             return new Target(rabbitAdminUrl, true, true);
+        }
+        // Administración de Kafka (topics y consumer groups) de ms-pedidos360-kafka: solo ADMIN
+        if (path.startsWith("/api/kafka/topics") || path.startsWith("/api/kafka/consumer-groups")) {
+            return new Target(kafkaAdminUrl, true, true);
         }
         return null;
     }

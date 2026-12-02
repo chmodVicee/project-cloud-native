@@ -1,0 +1,64 @@
+server:
+  port: 0
+  forward-headers-strategy: framework
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:users;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+  security:
+    oauth2:
+      client:
+        registration:
+          azure:
+            client-id: test-azure-client
+            client-secret: test-azure-secret
+            scope:
+              - openid
+              - profile
+              - email
+            authorization-grant-type: authorization_code
+            client-authentication-method: client_secret_post
+            redirect-uri: http://localhost:8080/login/oauth2/code/azure
+          google:
+            client-id: test-google-client
+            client-secret: test-google-secret
+            scope:
+              - openid
+              - profile
+              - email
+            authorization-grant-type: authorization_code
+            client-authentication-method: client_secret_post
+            redirect-uri: http://localhost:8080/login/oauth2/code/google
+        provider:
+          azure:
+            # Endpoints explícitos: los tests no dependen de la red de Entra ID.
+            authorization-uri: http://localhost:9999/azure/authorize
+            token-uri: http://localhost:9999/azure/token
+            jwk-set-uri: http://localhost:9999/azure/jwks
+            user-info-uri: http://localhost:9999/azure/userinfo
+            user-name-attribute: sub
+          google:
+            authorization-uri: http://localhost:9999/google/authorize
+            token-uri: http://localhost:9999/google/token
+            jwk-set-uri: http://localhost:9999/google/jwks
+            user-info-uri: http://localhost:9999/google/userinfo
+            user-name-attribute: sub
+
+jwt:
+  secret: 5f2a91c4e8b7d34a6190f2c8a7b5e4d921c3f0a8e6d7b5c4a3f2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1
+  expiration: 3600000
+  issuer: pedidos360-users
+  audience: pedidos360-api
+
+frontend:
+  base-url: http://localhost:4200
+
+app:
+  security:
+    azure-admin-domain: duocuc.cl

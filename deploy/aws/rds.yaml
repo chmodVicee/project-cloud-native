@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: RDS PostgreSQL opcional para Pedidos360 (base de datos cloud para users, catalog y orders)
+
+# Este stack es independiente del stack principal (deploy/aws/cloudformation.yaml).
+# Crea una instancia PostgreSQL privada y un security group. Después de crearla,
+# hay que crear las bases users_db, catalog_db y orders_db (ver README).
+#
+# Uso:
+#   aws cloudformation deploy \
+#     --stack-name pedidos360-rds \
+#     --template-file deploy/aws/rds.yaml \
+#     --parameter-overrides VpcId=vpc-xxxx SubnetIds=subnet-aaa,subnet-bbb DbPassword=...
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC donde vive la instancia (la misma de ECS o EC2)
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Al menos dos subredes en zonas de disponibilidad distintas
+  AllowedCidr:
+    Type: String
+    Default: 10.0.0.0/8
+    Description: CIDR con acceso al puerto 5432 (por ejemplo, el CIDR de la VPC)
+  DbUser:
+    Type: String
+    Default: postgres
+    MinLength: 1
+  DbPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+  InstanceClass:
+    Type: String
+    Default: db.t3.micro
+  EngineVersion:
+    Type: String
+    Default: "16"
+  AllocatedStorage:
+    Type: Number
+    Default: 20
+
+Resources:
+  RdsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PostgreSQL de Pedidos360 (solo red interna)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          CidrIp: !Ref AllowedCidr
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subredes privadas para Pedidos360
+      SubnetIds: !Ref SubnetIds
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: !Ref EngineVersion
+      DBInstanceClass: !Ref InstanceClass
+      AllocatedStorage: !Ref AllocatedStorage
+      StorageType: gp3
+      StorageEncrypted: true
+      MasterUsername: !Ref DbUser
+      MasterUserPassword: !Ref DbPassword
+      VPCSecurityGroups:
+        - !GetAtt RdsSecurityGroup.GroupId
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 0
+      AutoMinorVersionUpgrade: true
+      CopyTagsToSnapshot: true
+
+Outputs:
+  Endpoint:
+    Description: Host de conexión de RDS
+    Value: !GetAtt Database.Endpoint.Address
+  Port:
+    Description: Puerto de conexión
+    Value: !GetAtt Database.Endpoint.Port
+  SecurityGroupId:
+    Description: Security group que debe permitir el acceso desde ECS/EC2
+    Value: !GetAtt RdsSecurityGroup.GroupId

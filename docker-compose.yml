@@ -4,7 +4,13 @@
 # cae uno. Con 2 nodos no hay mayoria posible: la cola quorum dejaria de
 # aceptar escrituras al caer uno de ellos.
 # La configuracion comun de los nodos esta en docker/rabbitmq/rabbitmq.conf.
+#
+# La plataforma Kafka (ZooKeeper, 3 brokers, Kafka UI y ms-pedidos360-kafka) esta
+# en docker-compose.kafka.yml, para poder levantarla sola en la nube (EC2).
 # ---------------------------------------------------------------------------
+include:
+  - docker-compose.kafka.yml
+
 services:
   db:
     image: postgres:16-alpine
@@ -109,55 +115,6 @@ services:
     ports:
       - "8085:8085"
 
-  # ---------------------------------------------------------------------------
-  # Actividad Kafka 3.2.1: broker + ZooKeeper, consola web y microservicio de
-  # ejemplo (productor REST / consumidor). La UI usa 8086 porque el BFF ya
-  # ocupa el 8080. kafka:29092 es el listener interno; localhost:9092 el host.
-  # ---------------------------------------------------------------------------
-  zookeeper:
-    image: confluentinc/cp-zookeeper:7.5.0
-    container_name: pedidos360-zookeeper
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
-    ports:
-      - "2181:2181"
-
-  kafka:
-    image: confluentinc/cp-kafka:7.5.0
-    container_name: pedidos360-kafka
-    depends_on:
-      - zookeeper
-    ports:
-      - "9092:9092"
-    environment:
-      KAFKA_BROKER_ID: 1
-      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-    healthcheck:
-      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:29092 --list"]
-      interval: 10s
-      timeout: 10s
-      retries: 12
-      start_period: 20s
-
-  kafka-ui:
-    image: provectuslabs/kafka-ui:latest
-    container_name: pedidos360-kafka-ui
-    depends_on:
-      - kafka
-    ports:
-      - "8086:8080"
-    environment:
-      KAFKA_CLUSTERS_0_NAME: local
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
-      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
-
   ms-pedidos360-users:
     build:
       context: ./ms-pedidos360-users
@@ -173,6 +130,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-postgres}
       JWT_SECRET: ${JWT_SECRET:-5f2a91c4e8b7d34a6190f2c8a7b5e4d921c3f0a8e6d7b5c4a3f2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1}
       JWT_EXPIRATION: ${JWT_EXPIRATION:-86400000}
+      JWT_ISSUER: ${JWT_ISSUER:-pedidos360-users}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-pedidos360-api}
       AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:?se requiere AZURE_CLIENT_ID}
       AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:?se requiere AZURE_CLIENT_SECRET}
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:?se requiere AZURE_TENANT_ID}
@@ -183,7 +142,9 @@ services:
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8080/login/oauth2/code/google}
       SPA_BASE_URL: ${SPA_BASE_URL:-http://localhost:4200}
     ports:
-      - "8083:8083"
+      # Solo loopback: los microservicios internos no se publican a la red.
+      # El único punto de entrada es el BFF en 8080.
+      - "127.0.0.1:8083:8083"
 
   ms-pedidos360-catalog:
     build:
@@ -199,7 +160,7 @@ services:
       DB_USER: ${DB_USER:-postgres}
       DB_PASSWORD: ${DB_PASSWORD:-postgres}
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
 
   ms-pedidos360-orders:
     build:
@@ -234,7 +195,7 @@ services:
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-pedidos360-local}
       PUBSUB_EMULATOR_HOST: ${PUBSUB_EMULATOR_HOST:-pubsub-emulator:8085}
     ports:
-      - "8082:8082"
+      - "127.0.0.1:8082:8082"
 
   # Administrador de RabbitMQ: API REST para crear/eliminar colas, exchanges y bindings
   ms-pedidos360-rabbit-admin:
@@ -253,23 +214,7 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-pedidos360}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pedidos360}
     ports:
-      - "8084:8084"
-
-  # Actividad Kafka 3.2.1: expuesto directamente en 8888 (no pasa por el BFF,
-  # igual que en el ejemplo original, sin autenticación).
-  ms-pedidos360-kafka:
-    build:
-      context: ./ms-pedidos360-kafka
-    container_name: ms-pedidos360-kafka
-    depends_on:
-      kafka:
-        condition: service_healthy
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      KAFKA_TOPIC: ${KAFKA_TOPIC:-tutorial-particiones}
-      KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-mi-grupo-educativo}
-    ports:
-      - "8888:8888"
+      - "127.0.0.1:8084:8084"
 
   ms-pedidos360-bff:
     build:
@@ -289,8 +234,14 @@ services:
       CATALOG_URL: http://ms-pedidos360-catalog:8081
       ORDERS_URL: http://ms-pedidos360-orders:8082
       RABBIT_ADMIN_URL: http://ms-pedidos360-rabbit-admin:8084
+      KAFKA_ADMIN_URL: http://ms-pedidos360-kafka:8888
       BFF_PUBLIC_BASE: ${BFF_PUBLIC_BASE:-http://localhost:8080}
       JWT_SECRET: ${JWT_SECRET:-5f2a91c4e8b7d34a6190f2c8a7b5e4d921c3f0a8e6d7b5c4a3f2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1}
+      JWT_ISSUER: ${JWT_ISSUER:-pedidos360-users}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-pedidos360-api}
+      # Habilita la validación directa de access tokens de Entra ID en el BFF.
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
     ports:
       - "8080:8080"
 

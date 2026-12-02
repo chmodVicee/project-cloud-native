@@ -5,9 +5,11 @@ RUN mvn -q dependency:go-offline
 COPY src ./src
 RUN mvn -q clean package -DskipTests
 
-FROM eclipse-temurin:21-jre-alpine
+# Imagen glibc (no alpine): la compresión snappy del productor (guía 3.3.2) usa una
+# librería nativa de snappy-java que no trae binarios para musl.
+FROM eclipse-temurin:21-jre
 WORKDIR /app
-RUN addgroup -S app && adduser -S -G app -u 1001 app
+RUN groupadd --system app && useradd --system --gid app --uid 1001 app
 COPY --from=build /workspace/target/ms-pedidos360-kafka-0.0.1-SNAPSHOT.jar app.jar
 USER app
 EXPOSE 8888

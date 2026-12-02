@@ -5,6 +5,7 @@ import com.pedidos360.catalog.model.Product;
 import com.pedidos360.catalog.repository.ProductRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -46,13 +47,20 @@ public class ProductService {
         productRepository.delete(findById(id));
     }
 
+    /**
+     * Ajuste de stock atómico. Bajo concurrencia, leer el stock, sumarle el delta y
+     * guardarlo desde Java provoca "lost updates" (varias peticiones leen el mismo
+     * valor y la última sobrescribe los descuentos de las demás). Aquí el cálculo y
+     * la escritura ocurren en un único UPDATE en la base.
+     */
+    @Transactional
     public Product applyStockChange(Long id, int delta) {
+        // Se valida la existencia antes del UPDATE para poder distinguir "no existe"
+        // de "stock insuficiente" y reutilizar el nombre del producto en el mensaje.
         Product product = findById(id);
-        int newStock = product.getStock() + delta;
-        if (newStock < 0) {
+        if (productRepository.adjustStock(id, delta) == 0) {
             throw new IllegalStateException("Stock insuficiente para el producto: " + product.getName());
         }
-        product.setStock(newStock);
-        return productRepository.save(product);
+        return findById(id);
     }
 }

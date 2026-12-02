@@ -3,12 +3,15 @@ server:
 
 spring:
   datasource:
-    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:orders_db}
+    # DB_URL permite apuntar a una instancia cloud (RDS/Aurora) con la URL JDBC
+    # completa, incluyendo sslmode=require. Si no se define, se arma con DB_HOST/DB_PORT/DB_NAME.
+    url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:orders_db}}
     username: ${DB_USER:postgres}
     password: ${DB_PASSWORD}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: ${JPA_DDL_AUTO:update}
+    open-in-view: false
   rabbitmq:
     # Nodos del cluster separados por coma: Spring AMQP usa el primero
     # disponible y pasa al siguiente si un nodo cae.

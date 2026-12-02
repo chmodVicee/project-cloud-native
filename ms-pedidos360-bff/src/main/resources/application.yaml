@@ -6,9 +6,18 @@ services:
   catalog-url: ${CATALOG_URL:http://localhost:8081}
   orders-url: ${ORDERS_URL:http://localhost:8082}
   rabbit-admin-url: ${RABBIT_ADMIN_URL:http://localhost:8084}
+  kafka-admin-url: ${KAFKA_ADMIN_URL:http://localhost:8888}
 
 public:
   base-url: ${BFF_PUBLIC_BASE:http://localhost:8080}
 
 jwt:
   secret: ${JWT_SECRET}
+  issuer: ${JWT_ISSUER:pedidos360-users}
+  audience: ${JWT_AUDIENCE:pedidos360-api}
+
+# Validación opcional de access tokens de Microsoft Entra ID (IDaaS).
+# Si tenant-id y client-id están vacíos, el BFF solo acepta el JWT propio de users.
+azure:
+  tenant-id: ${AZURE_TENANT_ID:}
+  client-id: ${AZURE_CLIENT_ID:}

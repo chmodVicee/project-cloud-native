@@ -27,6 +27,11 @@ public class CargaPedidosProducer {
     }
 
     public ResultadoCarga generar(int cantidad) {
+        // El productor se crea con el primer envío. Se fuerza aquí, en el hilo de la
+        // petición: los hilos del ForkJoinPool común usan otro classloader y no ven las
+        // clases del jar de Spring Boot (falla con "JmxReporter cannot be found").
+        kafkaTemplate.execute(producer -> null);
+
         long inicio = System.currentTimeMillis();
 
         IntStream.range(0, cantidad).parallel().forEach(i ->

@@ -6,6 +6,7 @@ services:
   catalog-url: ${CATALOG_URL:http://localhost:8081}
   orders-url: ${ORDERS_URL:http://localhost:8082}
   rabbit-admin-url: ${RABBIT_ADMIN_URL:http://localhost:8084}
+  kafka-admin-url: ${KAFKA_ADMIN_URL:http://localhost:8888}
 
 public:
   base-url: ${BFF_PUBLIC_BASE:http://localhost:8080}

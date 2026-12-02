@@ -47,6 +47,9 @@ public class ProxyForwardFilter extends OncePerRequestFilter {
     @Value("${services.rabbit-admin-url}")
     private String rabbitAdminUrl;
 
+    @Value("${services.kafka-admin-url}")
+    private String kafkaAdminUrl;
+
     @Value("${public.base-url}")
     private String publicBaseUrl;
 
@@ -208,6 +211,10 @@ public class ProxyForwardFilter extends OncePerRequestFilter {
         }
         if (path.startsWith("/api/rabbit")) {
             return new Target(rabbitAdminUrl, true, true);
+        }
+        // Administración de Kafka (topics y consumer groups) de ms-pedidos360-kafka: solo ADMIN
+        if (path.startsWith("/api/kafka/topics") || path.startsWith("/api/kafka/consumer-groups")) {
+            return new Target(kafkaAdminUrl, true, true);
         }
         return null;
     }

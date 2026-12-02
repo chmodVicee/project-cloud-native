@@ -234,6 +234,7 @@ services:
       CATALOG_URL: http://ms-pedidos360-catalog:8081
       ORDERS_URL: http://ms-pedidos360-orders:8082
       RABBIT_ADMIN_URL: http://ms-pedidos360-rabbit-admin:8084
+      KAFKA_ADMIN_URL: http://ms-pedidos360-kafka:8888
       BFF_PUBLIC_BASE: ${BFF_PUBLIC_BASE:-http://localhost:8080}
       JWT_SECRET: ${JWT_SECRET:-5f2a91c4e8b7d34a6190f2c8a7b5e4d921c3f0a8e6d7b5c4a3f2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1}
       JWT_ISSUER: ${JWT_ISSUER:-pedidos360-users}

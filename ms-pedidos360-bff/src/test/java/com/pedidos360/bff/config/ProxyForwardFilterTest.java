@@ -30,6 +30,7 @@ class ProxyForwardFilterTest {
         ReflectionTestUtils.setField(filter, "catalogUrl", "http://localhost:8081");
         ReflectionTestUtils.setField(filter, "ordersUrl", "http://localhost:8082");
         ReflectionTestUtils.setField(filter, "rabbitAdminUrl", "http://localhost:8084");
+        ReflectionTestUtils.setField(filter, "kafkaAdminUrl", "http://localhost:8888");
         ReflectionTestUtils.setField(filter, "publicBaseUrl", "http://localhost:8080");
 
         mockMvc = MockMvcBuilders.standaloneSetup(new DummyController())
@@ -62,6 +63,18 @@ class ProxyForwardFilterTest {
         mockMvc.perform(post("/api/catalog/products").header("Authorization", "Bearer token"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error").value("No tienes permisos para esta operación"));
+    }
+
+    @Test
+    void laAdministracionDeKafkaRequiereRolAdmin() throws Exception {
+        mockMvc.perform(get("/api/kafka/consumer-groups"))
+                .andExpect(status().isUnauthorized());
+
+        when(jwtService.validate(anyString()))
+                .thenReturn(new AuthenticatedUser("ana@duocuc.cl", "USER"));
+
+        mockMvc.perform(post("/api/kafka/topics").header("Authorization", "Bearer token"))
+                .andExpect(status().isForbidden());
     }
 
     static class DummyController {

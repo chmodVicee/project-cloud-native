@@ -94,6 +94,59 @@ curl -I "$API_URL/oauth2/authorization/azure"     # 302 → login de Microsoft
 
 Luego abre `$API_URL` en el navegador.
 
+## Base de datos en RDS (opcional)
+
+El stack principal usa PostgreSQL en un contenedor para que el laboratorio sea
+autocontenido. Para cumplir la integración con una **base de datos cloud real**, el
+repositorio incluye `deploy/aws/rds.yaml`, que crea una instancia PostgreSQL privada
+en RDS. Los microservicios ya aceptan la variable `DB_URL` con la URL JDBC completa.
+
+```bash
+# 1) Crear RDS en la misma VPC/subredes del stack principal
+aws cloudformation deploy \
+  --stack-name pedidos360-rds \
+  --template-file deploy/aws/rds.yaml \
+  --parameter-overrides \
+    VpcId=<vpc-id> \
+    SubnetIds=<subnet-privada-1>,<subnet-privada-2> \
+    AllowedCidr=10.0.0.0/8 \
+    DbPassword='<password-fuerte>' \
+  --region us-east-1
+
+# 2) Leer el endpoint
+aws cloudformation describe-stacks --stack-name pedidos360-rds \
+  --query 'Stacks[0].Outputs' --output table
+```
+
+Crear las tres bases (desde una instancia dentro de la VPC o con un contenedor
+`postgres:16` que tenga acceso al security group):
+
+```bash
+export PGPASSWORD='<password-fuerte>'
+HOST=<endpoint-de-rds>
+docker run --rm -e PGPASSWORD postgres:16 \
+  psql "host=$HOST port=5432 user=postgres dbname=postgres sslmode=require" \
+  -c "CREATE DATABASE users_db;" \
+  -c "CREATE DATABASE catalog_db;" \
+  -c "CREATE DATABASE orders_db;"
+```
+
+Luego, en el task definition de ECS (o en el `.env` de EC2), reemplaza `DB_HOST`
+por `DB_URL` en cada microservicio:
+
+```yaml
+- Name: DB_URL
+  Value: jdbc:postgresql://<endpoint>:5432/users_db?sslmode=require
+```
+
+`users`, `catalog` y `orders` usan el mismo `DB_USER`/`DB_PASSWORD`; cambia solo el
+nombre de la base en la URL. Si no defines `DB_URL`, se sigue usando
+`DB_HOST`/`DB_PORT`/`DB_NAME`, por lo que el entorno local no cambia.
+
+> RDS no está incluido en el stack principal a propósito: el laboratorio de AWS
+> Academy tiene cuotas y permisos limitados, y el stack de 6 contenedores debe poder
+> desplegarse sin depender de RDS. La plantilla es el camino para la entrega final.
+
 ## Comandos útiles
 
 ```bash

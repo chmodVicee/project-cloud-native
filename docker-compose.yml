@@ -130,6 +130,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-postgres}
       JWT_SECRET: ${JWT_SECRET:-5f2a91c4e8b7d34a6190f2c8a7b5e4d921c3f0a8e6d7b5c4a3f2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1}
       JWT_EXPIRATION: ${JWT_EXPIRATION:-86400000}
+      JWT_ISSUER: ${JWT_ISSUER:-pedidos360-users}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-pedidos360-api}
       AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:?se requiere AZURE_CLIENT_ID}
       AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:?se requiere AZURE_CLIENT_SECRET}
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:?se requiere AZURE_TENANT_ID}
@@ -140,7 +142,9 @@ services:
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8080/login/oauth2/code/google}
       SPA_BASE_URL: ${SPA_BASE_URL:-http://localhost:4200}
     ports:
-      - "8083:8083"
+      # Solo loopback: los microservicios internos no se publican a la red.
+      # El único punto de entrada es el BFF en 8080.
+      - "127.0.0.1:8083:8083"
 
   ms-pedidos360-catalog:
     build:
@@ -156,7 +160,7 @@ services:
       DB_USER: ${DB_USER:-postgres}
       DB_PASSWORD: ${DB_PASSWORD:-postgres}
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
 
   ms-pedidos360-orders:
     build:
@@ -191,7 +195,7 @@ services:
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-pedidos360-local}
       PUBSUB_EMULATOR_HOST: ${PUBSUB_EMULATOR_HOST:-pubsub-emulator:8085}
     ports:
-      - "8082:8082"
+      - "127.0.0.1:8082:8082"
 
   # Administrador de RabbitMQ: API REST para crear/eliminar colas, exchanges y bindings
   ms-pedidos360-rabbit-admin:
@@ -210,7 +214,7 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-pedidos360}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pedidos360}
     ports:
-      - "8084:8084"
+      - "127.0.0.1:8084:8084"
 
   ms-pedidos360-bff:
     build:
@@ -232,6 +236,11 @@ services:
       RABBIT_ADMIN_URL: http://ms-pedidos360-rabbit-admin:8084
       BFF_PUBLIC_BASE: ${BFF_PUBLIC_BASE:-http://localhost:8080}
       JWT_SECRET: ${JWT_SECRET:-5f2a91c4e8b7d34a6190f2c8a7b5e4d921c3f0a8e6d7b5c4a3f2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1}
+      JWT_ISSUER: ${JWT_ISSUER:-pedidos360-users}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-pedidos360-api}
+      # Habilita la validación directa de access tokens de Entra ID en el BFF.
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
     ports:
       - "8080:8080"
 

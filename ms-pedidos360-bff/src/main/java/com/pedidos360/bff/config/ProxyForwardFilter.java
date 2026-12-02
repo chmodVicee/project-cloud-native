@@ -1,7 +1,7 @@
 package com.pedidos360.bff.config;
 
+import com.pedidos360.bff.security.AuthenticatedUser;
 import com.pedidos360.bff.security.JwtService;
-import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -67,13 +67,12 @@ public class ProxyForwardFilter extends OncePerRequestFilter {
 
         String userEmail = null;
         if (target.requiresAuth()) {
-            Claims claims = authenticate(request, response);
-            if (claims == null) {
+            AuthenticatedUser user = authenticate(request, response);
+            if (user == null) {
                 return;
             }
-            userEmail = claims.getSubject();
-            String role = claims.get("role", String.class);
-            if (target.requiresAdmin() && !"ADMIN".equals(role)) {
+            userEmail = user.subject();
+            if (target.requiresAdmin() && !user.isAdmin()) {
                 writeJson(response, HttpStatus.FORBIDDEN, "{\"error\":\"No tienes permisos para esta operación\"}");
                 return;
             }
@@ -82,7 +81,7 @@ public class ProxyForwardFilter extends OncePerRequestFilter {
         forward(request, response, target, userEmail);
     }
 
-    private Claims authenticate(HttpServletRequest request, HttpServletResponse response) throws IOException {
+    private AuthenticatedUser authenticate(HttpServletRequest request, HttpServletResponse response) throws IOException {
         String header = request.getHeader(HttpHeaders.AUTHORIZATION);
         if (header == null || !header.startsWith("Bearer ")) {
             writeJson(response, HttpStatus.UNAUTHORIZED, "{\"error\":\"Token JWT requerido\"}");

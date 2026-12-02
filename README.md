@@ -298,8 +298,17 @@ vacío, `GCP_PROJECT_ID` del proyecto y credenciales ADC fuera del repositorio. 
 Respuestas de rechazo: `401` sin token o con token inválido/expirado, `403` con token
 válido pero sin rol suficiente.
 
+El JWT que emite `users` incluye `iss` (`pedidos360-users`) y `aud`
+(`pedidos360-api`); el BFF valida firma, expiración, emisor y audiencia antes de
+autorizar. Además, si se configuran `AZURE_TENANT_ID` y `AZURE_CLIENT_ID` en el BFF,
+también acepta **access tokens de Microsoft Entra ID** validados contra el JWKS del
+tenant (`iss` v1 o v2 y `aud` del App Registration). El JWT propio sigue siendo el
+que usa la SPA; la validación de Entra permite que otros clientes llamen a la API con
+un token emitido directamente por el IDaaS.
+
 Los microservicios internos confían en la red interna; el BFF agrega el encabezado
-`X-User-Email` para las órdenes.
+`X-User-Email` para las órdenes. En `docker-compose.yml` los puertos `8081-8084` se
+publican solo en `127.0.0.1`, para que no queden accesibles desde fuera del host.
 
 ### ¿Quién es ADMIN?
 
@@ -315,8 +324,11 @@ Los microservicios internos confían en la red interna; el BFF agrega el encabez
 ```env
 JWT_SECRET=tu_clave_hexadecimal_de_64_bytes
 JWT_EXPIRATION=86400000
+JWT_ISSUER=pedidos360-users          # emisor que exige el BFF
+JWT_AUDIENCE=pedidos360-api          # audiencia que exige el BFF
 DB_USER=postgres
 DB_PASSWORD=postgres
+DB_URL=                              # opcional: URL JDBC completa de RDS/Aurora
 AZURE_CLIENT_ID=
 AZURE_CLIENT_SECRET=
 AZURE_TENANT_ID=

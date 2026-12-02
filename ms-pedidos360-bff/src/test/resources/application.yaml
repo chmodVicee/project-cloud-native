@@ -1,0 +1,24 @@
+server:
+  port: 0
+
+services:
+  users-url: http://localhost:8083
+  catalog-url: http://localhost:8081
+  orders-url: http://localhost:8082
+  rabbit-admin-url: http://localhost:8084
+
+public:
+  base-url: http://localhost:8080
+
+cors:
+  allowed-origin: http://localhost:4200
+
+jwt:
+  secret: 5f2a91c4e8b7d34a6190f2c8a7b5e4d921c3f0a8e6d7b5c4a3f2e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1
+  issuer: pedidos360-users
+  audience: pedidos360-api
+
+# En tests no se llama a Entra ID: el validador queda deshabilitado.
+azure:
+  tenant-id: ""
+  client-id: ""

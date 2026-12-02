@@ -291,6 +291,10 @@ Resources:
               Value: !Ref JwtSecret
             - Name: JWT_EXPIRATION
               Value: !Ref JwtExpiration
+            - Name: JWT_ISSUER
+              Value: pedidos360-users
+            - Name: JWT_AUDIENCE
+              Value: pedidos360-api
             - Name: AZURE_CLIENT_ID
               Value: !Ref AzureClientId
             - Name: AZURE_CLIENT_SECRET
@@ -388,6 +392,14 @@ Resources:
               Value: !Sub '${Api.ApiEndpoint}'
             - Name: JWT_SECRET
               Value: !Ref JwtSecret
+            - Name: JWT_ISSUER
+              Value: pedidos360-users
+            - Name: JWT_AUDIENCE
+              Value: pedidos360-api
+            - Name: AZURE_TENANT_ID
+              Value: !Ref AzureTenantId
+            - Name: AZURE_CLIENT_ID
+              Value: !Ref AzureClientId
             - Name: CORS_ALLOWED_ORIGIN
               Value: !Sub '${Api.ApiEndpoint}'
           PortMappings:

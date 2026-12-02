@@ -64,7 +64,30 @@ public class SecurityConfig {
             }
         }
 
-        ClientRegistration.Builder builder = ClientRegistrations.fromIssuerLocation(prov.getIssuerUri())
+        ClientRegistration.Builder builder;
+        if (prov.getIssuerUri() != null && !prov.getIssuerUri().isBlank()) {
+            // En producción se resuelve el descubrimiento OIDC del proveedor.
+            builder = ClientRegistrations.fromIssuerLocation(prov.getIssuerUri());
+        } else if (prov.getAuthorizationUri() != null
+                && prov.getTokenUri() != null
+                && prov.getJwkSetUri() != null) {
+            // Permite configurar los endpoints explícitamente (tests o proveedores
+            // sin documento de descubrimiento), sin llamadas de red al arrancar.
+            builder = ClientRegistration.withRegistrationId(id)
+                    .authorizationUri(prov.getAuthorizationUri())
+                    .tokenUri(prov.getTokenUri())
+                    .jwkSetUri(prov.getJwkSetUri())
+                    .userInfoUri(prov.getUserInfoUri());
+            if (prov.getIssuerUri() != null && !prov.getIssuerUri().isBlank()) {
+                builder.issuerUri(prov.getIssuerUri());
+            }
+        } else {
+            throw new IllegalStateException(
+                    "Registración OAuth2 incompleta para '" + id
+                            + "': define issuer-uri o authorization-uri/token-uri/jwk-set-uri");
+        }
+
+        builder
                 .registrationId(id)
                 .clientId(reg.getClientId())
                 .clientSecret(reg.getClientSecret())
@@ -72,6 +95,7 @@ public class SecurityConfig {
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .redirectUri(reg.getRedirectUri())
                 .scope(reg.getScope().toArray(new String[0]))
+                .clientName(id)
                 .clientSettings(ClientRegistration.ClientSettings.builder().requireProofKey(true).build());
 
         if (prov.getUserNameAttribute() != null) {

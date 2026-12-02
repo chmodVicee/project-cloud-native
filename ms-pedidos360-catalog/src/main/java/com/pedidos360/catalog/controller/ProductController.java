@@ -1,5 +1,6 @@
 package com.pedidos360.catalog.controller;
 
+import com.pedidos360.catalog.dto.StockChangeRequest;
 import com.pedidos360.catalog.model.Product;
 import com.pedidos360.catalog.service.ProductService;
 import jakarta.validation.Valid;
@@ -8,7 +9,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/catalog/products")
@@ -44,7 +44,7 @@ public class ProductController {
     }
 
     @PatchMapping("/{id}/stock")
-    public Product adjustStock(@PathVariable Long id, @RequestBody Map<String, Integer> body) {
-        return productService.applyStockChange(id, body.get("delta"));
+    public Product adjustStock(@PathVariable Long id, @Valid @RequestBody StockChangeRequest body) {
+        return productService.applyStockChange(id, body.getDelta());
     }
 }

@@ -33,7 +33,7 @@ Microsoft Entra ID (Usuarios + Roles)
 | **ms-pedidos360-catalog**  | 8081         | `catalog_db`| CRUD de categorías y productos, control de stock |
 | **ms-pedidos360-orders**   | 8082         | `orders_db` | Órdenes, estados y descuento de stock contra el catálogo |
 | **ms-pedidos360-rabbit-admin** | 8084     | -           | API REST para crear/eliminar colas, exchanges y bindings de RabbitMQ |
-| **ms-pedidos360-kafka**    | 8888         | -           | Productor/consumidor Kafka (3.2.1), pipeline de pedidos con Kafka Streams (3.2.2) y tuning/pruebas de carga (3.3.2) ([guía](README-kafka.md)) |
+| **ms-pedidos360-kafka**    | 8888         | -           | Productor/consumidor Kafka (3.2.1), pipeline de pedidos con Kafka Streams (3.2.2), tuning/pruebas de carga (3.3.2) y CRUD de topics ([guía](README-kafka.md)) |
 | **RabbitMQ** (cluster de 3 nodos) | 5672-5674 / 15672-15674 | - | Broker de mensajería asíncrona con colas quorum replicadas (AMQP + consola web por nodo) |
 | **Pub/Sub emulator**       | 8085         | -           | Emulador local de Google Cloud Pub/Sub (sin credenciales de GCP) |
 | **Kafka** (cluster de 3 brokers) + ZooKeeper | 9092-9094 / 2181 | - | Topics con 3 particiones y 3 réplicas, definido en `docker-compose.kafka.yml` (UI en `http://localhost:8086`) |

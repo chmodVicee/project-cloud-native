@@ -21,6 +21,7 @@ Microservicio `ms-pedidos360-kafka` y plataforma Kafka (`docker-compose.kafka.ym
 - [Guía 3.2.1: productor y consumidor](#guía-321-productor-y-consumidor)
 - [Guía 3.2.2: pipeline de pedidos](#guía-322-pipeline-de-pedidos)
 - [Guía 3.3.2: tuning y pruebas de carga](#guía-332-tuning-y-pruebas-de-carga)
+- [Administración de topics (CRUD)](#administración-de-topics-crud)
 - [Manejo de errores](#manejo-de-errores)
 - [Demo de la presentación](#demo-de-la-presentación)
 - [Comandos útiles](#comandos-útiles)
@@ -258,6 +259,115 @@ y ver en *Topics* → `pedidos-carga` que el tamaño baja y los offsets iniciale
 
 ---
 
+## Administración de topics (CRUD)
+
+El mismo `ms-pedidos360-kafka` expone un CRUD de topics y su configuración usando
+`AdminClient` (sin microservicio adicional). Reutiliza la configuración de
+`KafkaAdmin` (`spring.kafka.*`), así que apunta al mismo cluster que los
+productores, consumidores y Kafka Streams.
+
+| Método | Ruta | Qué hace |
+| --- | --- | --- |
+| `GET` | `/api/kafka/topics` | Lista topics con particiones y replication factor. `?includeInternal=true` incluye los internos (`__consumer_offsets`, changelog de Streams). |
+| `GET` | `/api/kafka/topics/{name}` | Detalle: líder, réplicas e ISR por partición y configuraciones propias del topic. |
+| `POST` | `/api/kafka/topics` | Crea un topic con particiones, réplicas y configuración inicial. Responde `201`. |
+| `PATCH` | `/api/kafka/topics/{name}` | Aumenta particiones y/o modifica configuraciones de forma incremental. |
+| `DELETE` | `/api/kafka/topics/{name}` | Elimina el topic. Responde `204`. |
+
+### Crear un topic
+
+```bash
+curl -X POST http://localhost:8888/api/kafka/topics \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "name": "demo-admin",
+        "partitions": 3,
+        "replicationFactor": 3,
+        "configs": {
+          "retention.ms": "3600000",
+          "cleanup.policy": "delete",
+          "min.insync.replicas": "2"
+        }
+      }'
+```
+
+### Consultar y listar
+
+```bash
+curl http://localhost:8888/api/kafka/topics
+curl http://localhost:8888/api/kafka/topics/demo-admin
+```
+
+El detalle devuelve solo las configuraciones que **no** usan el valor por defecto
+del broker, para que la respuesta sea legible:
+
+```json
+{
+  "name": "demo-admin",
+  "internal": false,
+  "partitions": [
+    { "partition": 0, "leader": 1, "replicas": [1, 2, 3], "isr": [1, 2, 3] },
+    { "partition": 1, "leader": 2, "replicas": [2, 3, 1], "isr": [2, 3, 1] },
+    { "partition": 2, "leader": 3, "replicas": [3, 1, 2], "isr": [3, 1, 2] }
+  ],
+  "configs": {
+    "cleanup.policy": "delete",
+    "min.insync.replicas": "2",
+    "retention.ms": "3600000"
+  }
+}
+```
+
+### Modificar particiones y configuración
+
+```bash
+# Subir de 3 a 6 particiones y cambiar la retención (no toca las demás configs)
+curl -X PATCH http://localhost:8888/api/kafka/topics/demo-admin \
+  -H 'Content-Type: application/json' \
+  -d '{"partitions": 6, "configs": {"retention.ms": "7200000"}}'
+
+# Restablecer una configuración al valor por defecto del broker (valor null o "")
+curl -X PATCH http://localhost:8888/api/kafka/topics/demo-admin \
+  -H 'Content-Type: application/json' \
+  -d '{"configs": {"retention.ms": null}}'
+```
+
+Reglas de la operación:
+
+- Las particiones **solo pueden aumentar**; si se pide un número menor responde `400`.
+- Las configuraciones se aplican con `incrementalAlterConfigs`: cambiar una no borra
+  las demás.
+- Un valor `null` o vacío en `configs` restablece esa clave al default del broker.
+
+### Eliminar
+
+```bash
+curl -X DELETE http://localhost:8888/api/kafka/topics/demo-admin
+```
+
+Los topics internos (los que Kafka marca como `internal`, por ejemplo
+`__consumer_offsets` o los `*-changelog` de Kafka Streams) se pueden consultar pero
+**no eliminar** (`409`), para no romper el cluster ni el estado del pipeline.
+
+### Códigos de respuesta
+
+| Código | Cuándo |
+| --- | --- |
+| `200` | Listado, detalle o modificación correcta. |
+| `201` | Topic creado. |
+| `204` | Topic eliminado. |
+| `400` | Body inválido, nombre inválido, reducir particiones o configuración rechazada por Kafka. |
+| `404` | El topic no existe. |
+| `409` | El topic ya existe o se intenta eliminar uno interno. |
+| `503` | Kafka no está disponible. |
+| `504` | Kafka no respondió dentro de 15 s. |
+
+> El puerto `8888` se publica directo en el compose, sin autenticación, igual que el
+> resto de endpoints de este microservicio. En un entorno productivo estos endpoints
+> administrativos deben quedar detrás del BFF/API Gateway y con rol `ADMIN`.
+
+---
+
 ## Manejo de errores
 
 | Dónde | Estrategia |
@@ -339,20 +449,23 @@ ms-pedidos360-kafka/
 └── src/main/java/com/pedidos360/kafka/
     ├── config/
     │   ├── KafkaConfig.java              # templates String y JSON, error handler, validación
+    │   ├── KafkaAdminClientConfig.java   # AdminClient para el CRUD de topics
     │   ├── TopicsConfig.java             # topics con particiones, réplicas y retención
     │   ├── KafkaProperties.java          # topic/grupo de la actividad 3.2.1
     │   └── PedidosKafkaProperties.java   # topics, reglas y consumidores (prefijo pedidos)
-    ├── dto/                              # PedidoEvento, AlertaPedido, TotalUsuario
+    ├── dto/                              # PedidoEvento, AlertaPedido, TotalUsuario, requests/responses de topics
     ├── pipeline/PedidosPipelineTopology.java   # Kafka Streams (3.2.2)
-    ├── service/                          # PedidoAnalisisService, NotificacionAlertaService
+    ├── service/                          # PedidoAnalisisService, NotificacionAlertaService, KafkaTopicAdminService
     ├── producer/                         # KafkaMessageProducer, PedidoEventoProducer, CargaPedidosProducer
     ├── consumer/                         # KafkaMessageConsumer, AlertaPedidoConsumer, CargaPedidosConsumer
-    └── controller/                       # KafkaController, PedidosPipelineController, CargaController
+    ├── exception/                        # KafkaAdminException + respuestas de error del CRUD
+    └── controller/                       # KafkaController, PedidosPipelineController, CargaController, KafkaTopicsController
 ```
 
-Tests (19): reglas del pipeline, topología completa con `TopologyTestDriver` (incluye
-JSON corrupto), productores, consumidor, controlador, carga del contexto e
-integración con broker embebido.
+Tests (22): reglas del pipeline, topología completa con `TopologyTestDriver` (incluye
+JSON corrupto), productores, consumidor, controladores, carga del contexto,
+integración con broker embebido y CRUD de topics (crear, listar, modificar
+particiones/configuración y eliminar).
 
 ```bash
 cd ms-pedidos360-kafka && ./mvnw test

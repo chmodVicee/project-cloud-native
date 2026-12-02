@@ -22,6 +22,7 @@ Microservicio `ms-pedidos360-kafka` y plataforma Kafka (`docker-compose.kafka.ym
 - [Guía 3.2.2: pipeline de pedidos](#guía-322-pipeline-de-pedidos)
 - [Guía 3.3.2: tuning y pruebas de carga](#guía-332-tuning-y-pruebas-de-carga)
 - [Administración de topics (CRUD)](#administración-de-topics-crud)
+- [Administración de consumer groups](#administración-de-consumer-groups)
 - [Manejo de errores](#manejo-de-errores)
 - [Demo de la presentación](#demo-de-la-presentación)
 - [Comandos útiles](#comandos-útiles)
@@ -362,9 +363,88 @@ Los topics internos (los que Kafka marca como `internal`, por ejemplo
 | `503` | Kafka no está disponible. |
 | `504` | Kafka no respondió dentro de 15 s. |
 
-> El puerto `8888` se publica directo en el compose, sin autenticación, igual que el
-> resto de endpoints de este microservicio. En un entorno productivo estos endpoints
-> administrativos deben quedar detrás del BFF/API Gateway y con rol `ADMIN`.
+> El puerto `8888` se publica directo en el compose (sin autenticación) para la demo
+> en la EC2, donde solo corre `docker-compose.kafka.yml`. Con el stack completo
+> (`docker-compose.yml`), el BFF también expone `/api/kafka/topics/**` y
+> `/api/kafka/consumer-groups/**` en `http://localhost:8080`, exigiendo JWT con rol `ADMIN`.
+
+---
+
+## Administración de consumer groups
+
+El mismo `AdminClient` permite inspeccionar y mantener los consumer groups del
+sistema: `mi-grupo-educativo` (3.2.1), `notificaciones-alertas-group` y
+`analitica-pedidos-group` (consumidores `@KafkaListener`) y `pedidos360-pipeline`
+(Kafka Streams).
+
+| Método | Ruta | Qué hace |
+| --- | --- | --- |
+| `GET` | `/api/kafka/consumer-groups` | Lista los grupos con su estado (`STABLE`, `EMPTY`, `PREPARING_REBALANCE`...) y cantidad de consumidores conectados. |
+| `GET` | `/api/kafka/consumer-groups/{groupId}` | Consumidores, particiones asignadas a cada uno, y por partición: offset confirmado, offset final y **lag**. |
+| `POST` | `/api/kafka/consumer-groups/{groupId}/reset-offsets` | Mueve los offsets del grupo en un topic a `EARLIEST` (reprocesar) o `LATEST` (saltar lo pendiente). |
+| `DELETE` | `/api/kafka/consumer-groups/{groupId}` | Elimina el grupo y sus offsets. Responde `204`. |
+
+### Inspeccionar el lag
+
+```bash
+curl http://localhost:8888/api/kafka/consumer-groups
+curl http://localhost:8888/api/kafka/consumer-groups/analitica-pedidos-group
+```
+
+```json
+{
+  "groupId": "analitica-pedidos-group",
+  "state": "STABLE",
+  "partitionAssignor": "range",
+  "coordinator": 2,
+  "members": [
+    { "memberId": "consumer-analitica-pedidos-group-1-...", "clientId": "consumer-analitica-pedidos-group-1",
+      "host": "/172.18.0.9", "partitions": ["pedidos-carga-0", "pedidos-carga-1", "pedidos-carga-2"] }
+  ],
+  "offsets": [
+    { "topic": "pedidos-carga", "partition": 0, "committedOffset": 5210, "endOffset": 33412, "lag": 28202,
+      "clientId": "consumer-analitica-pedidos-group-1" }
+  ],
+  "totalLag": 84530
+}
+```
+
+Es la misma información que `kafka-consumer-groups --describe`: sirve para mostrar el
+consumer lag de la [prueba de carga](#prueba-de-carga-y-consumer-lag) y cómo se reparten
+las 3 particiones al subir `CARGA_CONCURRENCIA` a 3.
+
+### Reposicionar offsets y eliminar
+
+Kafka solo permite cambiar los offsets o eliminar un grupo **sin consumidores
+conectados** (igual que la CLI); con consumidores activos responde `409`. Los grupos de
+este microservicio están siempre conectados, así que para la demo se crea un grupo
+que lee 2 mensajes con la consola y se desconecta, dejando lag:
+
+```bash
+docker compose -f docker-compose.kafka.yml exec kafka-1 kafka-console-consumer   --bootstrap-server localhost:29092 --topic pedidos-eventos --group grupo-demo   --from-beginning --max-messages 2
+
+curl http://localhost:8888/api/kafka/consumer-groups/grupo-demo        # state EMPTY, lag > 0
+
+# Descartar lo pendiente (lag 0)...
+curl -X POST http://localhost:8888/api/kafka/consumer-groups/grupo-demo/reset-offsets   -H 'Content-Type: application/json' -d '{"topic": "pedidos-eventos", "to": "LATEST"}'
+
+# ...o volver a procesar todo desde el inicio
+curl -X POST http://localhost:8888/api/kafka/consumer-groups/grupo-demo/reset-offsets   -H 'Content-Type: application/json' -d '{"topic": "pedidos-eventos", "to": "EARLIEST"}'
+
+curl -X DELETE http://localhost:8888/api/kafka/consumer-groups/grupo-demo   # 204
+
+# Con consumidores conectados se rechaza (409)
+curl -X DELETE http://localhost:8888/api/kafka/consumer-groups/analitica-pedidos-group
+```
+
+| Código | Cuándo |
+| --- | --- |
+| `200` | Listado, detalle o reset correcto (devuelve el detalle actualizado). |
+| `204` | Grupo eliminado. |
+| `400` | Nombre inválido, falta `topic` o `to` no es `EARLIEST`/`LATEST`. |
+| `404` | El grupo o el topic no existen. |
+| `409` | El grupo tiene consumidores conectados. |
+| `503` / `504` | Kafka no está disponible o no respondió en 15 s. |
 
 ---
 
@@ -449,23 +529,24 @@ ms-pedidos360-kafka/
 └── src/main/java/com/pedidos360/kafka/
     ├── config/
     │   ├── KafkaConfig.java              # templates String y JSON, error handler, validación
-    │   ├── KafkaAdminClientConfig.java   # AdminClient para el CRUD de topics
+    │   ├── KafkaAdminClientConfig.java   # AdminClient para administrar topics y consumer groups
     │   ├── TopicsConfig.java             # topics con particiones, réplicas y retención
     │   ├── KafkaProperties.java          # topic/grupo de la actividad 3.2.1
     │   └── PedidosKafkaProperties.java   # topics, reglas y consumidores (prefijo pedidos)
-    ├── dto/                              # PedidoEvento, AlertaPedido, TotalUsuario, requests/responses de topics
+    ├── dto/                              # PedidoEvento, AlertaPedido, TotalUsuario, requests/responses de topics y consumer groups
     ├── pipeline/PedidosPipelineTopology.java   # Kafka Streams (3.2.2)
-    ├── service/                          # PedidoAnalisisService, NotificacionAlertaService, KafkaTopicAdminService
+    ├── service/                          # PedidoAnalisisService, NotificacionAlertaService, KafkaTopicAdminService, KafkaConsumerGroupAdminService
     ├── producer/                         # KafkaMessageProducer, PedidoEventoProducer, CargaPedidosProducer
     ├── consumer/                         # KafkaMessageConsumer, AlertaPedidoConsumer, CargaPedidosConsumer
-    ├── exception/                        # KafkaAdminException + respuestas de error del CRUD
-    └── controller/                       # KafkaController, PedidosPipelineController, CargaController, KafkaTopicsController
+    ├── exception/                        # KafkaAdminException + respuestas de error de la administración
+    └── controller/                       # KafkaController, PedidosPipelineController, CargaController, KafkaTopicsController, KafkaConsumerGroupsController
 ```
 
-Tests (22): reglas del pipeline, topología completa con `TopologyTestDriver` (incluye
+Tests (25): reglas del pipeline, topología completa con `TopologyTestDriver` (incluye
 JSON corrupto), productores, consumidor, controladores, carga del contexto,
-integración con broker embebido y CRUD de topics (crear, listar, modificar
-particiones/configuración y eliminar).
+integración con broker embebido, CRUD de topics (crear, listar, modificar
+particiones/configuración y eliminar) y consumer groups (lag, reset de offsets,
+eliminación y rechazo con consumidores conectados).
 
 ```bash
 cd ms-pedidos360-kafka && ./mvnw test

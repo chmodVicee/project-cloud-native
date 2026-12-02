@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
+import org.springframework.validation.FieldError;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
@@ -13,7 +14,7 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import java.util.HashMap;
 import java.util.Map;
 
-/** Respuestas de error consistentes para el CRUD de topics. */
+/** Respuestas de error consistentes para la administración de topics y consumer groups. */
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -39,12 +40,19 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(errors);
     }
 
-    /** Errores de validación de @PathVariable / @RequestParam. */
+    /**
+     * Errores de validación de @PathVariable / @RequestParam. Si el método también
+     * valida un @RequestBody, Spring reporta aquí sus campos: se usa el nombre del campo.
+     */
     @ExceptionHandler(HandlerMethodValidationException.class)
     public ResponseEntity<Map<String, String>> handleParameterValidation(HandlerMethodValidationException ex) {
         Map<String, String> errors = new HashMap<>();
         ex.getParameterValidationResults().forEach(result -> result.getResolvableErrors()
-                .forEach(e -> errors.put(result.getMethodParameter().getParameterName(), e.getDefaultMessage())));
+                .forEach(e -> errors.put(
+                        e instanceof FieldError fieldError
+                                ? fieldError.getField()
+                                : result.getMethodParameter().getParameterName(),
+                        e.getDefaultMessage())));
         return ResponseEntity.badRequest().body(errors);
     }
 

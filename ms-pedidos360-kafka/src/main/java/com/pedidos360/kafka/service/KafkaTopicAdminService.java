@@ -54,6 +54,8 @@ import java.util.stream.Collectors;
 public class KafkaTopicAdminService {
 
     private static final long TIMEOUT_SEGUNDOS = 15;
+    /** Kafka puede tardar en exponer un topic recién creado en la metadata. */
+    private static final long ESPERA_TOPIC_MS = 5_000;
 
     private final AdminClient adminClient;
 
@@ -90,7 +92,31 @@ public class KafkaTopicAdminService {
         execute("crear", request.name(), () -> await(adminClient.createTopics(List.of(newTopic)).all()));
         log.info("Topic '{}' creado con {} particiones y {} réplicas",
                 request.name(), request.partitions(), request.replicationFactor());
-        return get(request.name());
+        return esperarTopicCreado(request.name());
+    }
+
+    /**
+     * Reintenta el describe hasta que el broker publique la metadata del topic.
+     * En brokers lentos (CI, un solo nodo) el topic existe pero todavía responde
+     * UnknownTopicOrPartition, que de otro modo se traduciría en un 404 falso.
+     */
+    private TopicDetail esperarTopicCreado(String name) {
+        long limite = System.currentTimeMillis() + ESPERA_TOPIC_MS;
+        while (true) {
+            try {
+                return get(name);
+            } catch (KafkaAdminException ex) {
+                if (ex.status() != HttpStatus.NOT_FOUND || System.currentTimeMillis() >= limite) {
+                    throw ex;
+                }
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw ex;
+                }
+            }
+        }
     }
 
     /**

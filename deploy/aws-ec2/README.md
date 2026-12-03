@@ -85,3 +85,69 @@ sudo docker compose -f docker-compose.kafka.yml up -d --build
   ejecuta `docker compose -f docker-compose.kafka.yml up -d`.
 - Para apagar todo: `docker compose -f docker-compose.kafka.yml down` (o terminar la
   instancia para no consumir créditos).
+
+---
+
+# Cluster RabbitMQ en la nube (AWS EC2 + Docker Compose)
+
+El camino recomendado es desplegar el stack de [`deploy/aws`](../aws/README.md):
+la plantilla crea la instancia, el security group, la Elastic IP y levanta
+`docker-compose.rabbitmq.yml` con `user data`. Esta sección es la alternativa manual.
+
+```
+EC2 (Ubuntu 24.04, Docker Compose)
+ ├─ rabbitmq-1   5672 / 15672
+ ├─ rabbitmq-2   5673 / 15673
+ └─ rabbitmq-3   5674 / 15674
+```
+
+## 1) Crear la instancia (consola de AWS Academy)
+
+| Campo | Valor |
+|---|---|
+| Name | `pedidos360-rabbitmq` |
+| AMI | **Ubuntu Server 24.04 LTS** (x86_64) |
+| Instance type | **t3.large** (8 GB) |
+| Key pair | `vockey` (`labsuser.pem`) |
+| Storage | 20 GiB gp3 |
+| Security group | 22, 5672-5674 y 15672-15674 desde **My IP** |
+| Advanced details → **User data** | Contenido de [`rabbitmq-user-data.sh`](rabbitmq-user-data.sh) |
+
+El script `rabbitmq-user-data.sh` lee `RABBITMQ_USER`, `RABBITMQ_PASSWORD` y
+`RABBITMQ_ERLANG_COOKIE` del entorno. Al pegarlo en *User data* conviene exportarlas
+antes de invocarlo, o editar el script y reemplazarlas:
+
+```bash
+export RABBITMQ_USER=pedidos360
+export RABBITMQ_PASSWORD='<clave-fuerte>'
+export RABBITMQ_ERLANG_COOKIE='<cookie-del-cluster>'
+bash rabbitmq-user-data.sh
+```
+
+> No pegues el contenido de `.env` en el repositorio ni en un chat. El user data de
+> una instancia es legible desde la consola de AWS; en el laboratorio es aceptable,
+> pero rota la clave si compartís la instancia.
+
+## 2) Verificar
+
+```bash
+ssh -i labsuser.pem ubuntu@<IP_PUBLICA>
+cd /opt/pedidos360
+sudo docker compose -f docker-compose.rabbitmq.yml ps
+curl -sS -u "$RABBITMQ_USER:$RABBITMQ_PASSWORD" \
+  http://localhost:15672/api/nodes | head -c 500
+```
+
+Los 3 nodos deben aparecer en el JSON. La consola queda en
+`http://<IP_PUBLICA>:15672` (y `:15673` / `:15674`).
+
+Para conectar los microservicios `orders` y `rabbit-admin`, definí en su entorno:
+
+```bash
+RABBITMQ_ADDRESSES=<IP>:5672,<IP>:5673,<IP>:5674
+RABBITMQ_USER=pedidos360
+RABBITMQ_PASSWORD=<clave>
+```
+
+En el stack de ECS esto ya lo hace `cloudformation.yaml` usando la IP privada de la
+instancia.

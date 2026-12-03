@@ -93,15 +93,12 @@ cd FRONTEND && npm install && npm run dev             # puerto 4200
 
 ---
 
-## Despliegue en AWS (API Gateway + ECS Fargate)
+## Despliegue en AWS (API Gateway + ECS Fargate + RabbitMQ en EC2)
 
-> **Nota:** por ahora el proyecto se ejecuta solo en local (docker-compose). Esta sección
-> se conserva como referencia y no incluye la mensajería asíncrona.
-
-En AWS, todo el backend corre en **ECS Fargate** (un task con 6 contenedores tras un
-ALB) y el **API Gateway HTTP** es el único punto público de entrada. La SPA se sirve
-por nginx dentro del mismo task, por lo que **SPA y API comparten el mismo origen
-HTTPS**.
+En AWS el backend corre en **ECS Fargate** (un task con 7 contenedores tras un ALB),
+**RabbitMQ** corre en una instancia **EC2 con un cluster de 3 nodos** y el **API Gateway
+HTTP** es el único punto público de entrada. La SPA se sirve por nginx dentro del mismo
+task, por lo que **SPA y API comparten el mismo origen HTTPS**.
 
 ```
 [ SPA React + API ]  →  https://<api-id>.execute-api.us-east-1.amazonaws.com
@@ -110,13 +107,17 @@ HTTPS**.
 [ ALB (HTTP :80) ]  →  /api/*, /oauth2/*, /login/*  →  BFF (bff:8080)
                      →  cualquier otra ruta            →  frontend (nginx SPA)
         ▼
-[ ECS Fargate: 1 task con 6 contenedores (misma red localhost) ]
-     ├─ db        postgres:16 + init.sql (users_db, catalog_db, orders_db)
-     ├─ users     8083  (OAuth2 Microsoft/Google + JWT HS512)
-     ├─ catalog   8081
-     ├─ orders    8082  (descuenta stock contra catalog)
-     ├─ bff       8080  (valida JWT, autoriza por rol y enruta)
-     └─ frontend  80    (nginx sirve la SPA React build)
+[ ECS Fargate: 1 task con 7 contenedores (misma red localhost) ]
+     ├─ db            postgres:16 + init.sql (users_db, catalog_db, orders_db)
+     ├─ users         8083  (OAuth2 Microsoft/Google + JWT HS512)
+     ├─ catalog       8081
+     ├─ orders        8082  (descuenta stock contra catalog y publica en RabbitMQ)
+     ├─ rabbit-admin  8084  (colas, exchanges y bindings)
+     ├─ bff           8080  (valida JWT, autoriza por rol y enruta)
+     └─ frontend      80    (nginx sirve la SPA React build)
+
+[ EC2 Ubuntu 24.04: RabbitMQ 3 nodos (Docker Compose) ]
+     rabbitmq-1 :5672/:15672 · rabbitmq-2 :5673/:15673 · rabbitmq-3 :5674/:15674
 ```
 
 ### Conceptos clave
@@ -125,10 +126,15 @@ HTTPS**.
   path completo; expone la SPA y toda la API bajo la URL `https://<api>....`.amazonaws.com`.
 - **ALB**: reglas por path — `/api/*`, `/oauth2/*`, `/login/*` van al contenedor
   `bff` (8080); el resto va al contenedor `frontend` (nginx, puerto 80).
-- **ECS Fargate**: un service corre **1 task = 6 contenedores** que comparten
+- **ECS Fargate**: un service corre **1 task = 7 contenedores** que comparten
   `localhost`; el BFF alcanza a los microservicios igual que en docker-compose local
   (`USERS_URL=http://localhost:8083`, `CATALOG_URL=http://localhost:8081`,
-  `ORDERS_URL=http://localhost:8082`, `DB_HOST=localhost`).
+  `ORDERS_URL=http://localhost:8082`, `RABBIT_ADMIN_URL=http://localhost:8084`,
+  `DB_HOST=localhost`).
+- **RabbitMQ en EC2**: el stack crea una instancia `t3.large` con una Elastic IP y el
+  cluster de 3 nodos (`docker-compose.rabbitmq.yml`). `orders` y `rabbit-admin` se
+  conectan a `RABBITMQ_ADDRESSES` usando la IP privada; la consola web se abre en
+  `http://<ElasticIP>:15672`.
 - **Orden de arranque**: los contenedores `users`, `catalog` y `orders` esperan a que
   `db` esté sano (`DependsOn` + health check `pg_isready`).
 - **BFF_PUBLIC_BASE / CORS_ALLOWED_ORIGIN / SPA_BASE_URL / AZURE_REDIRECT_URI** se
@@ -143,16 +149,25 @@ chmod +x deploy/aws/*.sh
 ```
 
 El script:
-1. `push-images.sh` → crea los 6 repos ECR (`pedidos360-db/users/catalog/orders/bff/frontend`)
-   y sube las imágenes.
-2. `cloudformation deploy` → VPC, subredes, ALB, ECS (task de 6 contenedores) y API
-   Gateway HTTP.
-3. Espera al stack e imprime la **URL del API Gateway** y los **Redirect URI** de
-   Microsoft y Google.
+1. `push-images.sh` → crea los 7 repos ECR
+   (`pedidos360-db/users/catalog/orders/rabbit-admin/bff/frontend`) y sube las imágenes.
+2. `cloudformation deploy` → VPC, subredes, ALB, ECS (task de 7 contenedores), EC2 con
+   RabbitMQ y API Gateway HTTP.
+3. Espera al stack e imprime la **URL de la SPA**, la **consola de RabbitMQ** y los
+   **Redirect URI** de Microsoft y Google.
 
 > **Redirect URI en Azure y Google:** después del despliegue, agrega los valores impresos
 > (`.../login/oauth2/code/azure` en el App Registration de Microsoft, y
 > `.../login/oauth2/code/google` en Google Cloud Console).
+
+### CI/CD con GitHub Actions
+
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) corre los tests de los 6
+módulos Maven, compila la SPA y —en cada push a `dev` o ejecución manual— construye las
+7 imágenes, las publica en ECR y despliega el stack (ECS + RabbitMQ en EC2). Usa las
+credenciales temporales del Learner Lab como *repository secrets*
+(`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, …). Detalle de los
+secrets y de la rotación en [`deploy/aws/README.md`](deploy/aws/README.md#github-actions-cicd-con-credenciales-del-laboratorio).
 
 ### Verificación rápida
 

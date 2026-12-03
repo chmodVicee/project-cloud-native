@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: 2010-09-09
-Description: Pedidos360 en AWS - ECS Fargate (1 task, 6 contenedores), ALB, API Gateway HTTP como punto de control unico
+Description: Pedidos360 en AWS - ECS Fargate (1 task, 7 contenedores), RabbitMQ en EC2 (3 nodos), ALB y API Gateway HTTP como punto de control unico
 
 Parameters:
   EnvironmentName:
@@ -46,6 +46,50 @@ Parameters:
     Type: String
     NoEcho: true
     Default: ""
+
+  # RabbitMQ corre en una instancia EC2 con un cluster de 3 nodos (Docker
+  # Compose), igual que en local. La instancia se crea dentro de esta misma
+  # plantilla y ECS la alcanza por su IP privada.
+  RabbitMQUser:
+    Type: String
+    Default: pedidos360
+  RabbitMQPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    Description: Clave AMQP del cluster RabbitMQ
+  RabbitMQErlangCookie:
+    Type: String
+    NoEcho: true
+    Default: pedidos360-cluster-cookie
+    Description: Cookie Erlang compartida por los 3 nodos del cluster
+  RabbitMQInstanceType:
+    Type: String
+    Default: t3.large
+    Description: Tipo de instancia EC2 para los 3 nodos RabbitMQ
+  RabbitMQPrivateIp:
+    Type: String
+    Default: 10.0.1.50
+    Description: IP privada fija del cluster RabbitMQ (debe pertenecer a PublicSubnet1CIDR)
+  AdminCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: CIDR autorizado para la consola RabbitMQ (15672-15674), AMQP y SSH. En el laboratorio usa tu IP/32.
+  KeyName:
+    Type: String
+    Default: vockey
+    Description: Key pair para SSH a la instancia RabbitMQ
+  RepoUrl:
+    Type: String
+    Default: https://github.com/chmodVicee/project-cloud-native.git
+    Description: Repo HTTPS que clona la instancia RabbitMQ
+  Branch:
+    Type: String
+    Default: dev
+    Description: Rama del repo que se despliega en la instancia RabbitMQ
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
 
 Resources:
   # ------------------------------------------------------------------ VPC
@@ -148,6 +192,148 @@ Resources:
         - IpProtocol: -1
           CidrIp: 0.0.0.0/0
 
+  RabbitMQSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Acceso al cluster RabbitMQ (AMQP desde ECS y consolas web)
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        # El task de ECS es el unico consumidor interno del cluster.
+        - IpProtocol: tcp
+          FromPort: 5672
+          ToPort: 5674
+          SourceSecurityGroupId: !Ref TaskSG
+        # Pruebas desde tu PC (usuario/contraseña de RabbitMQ).
+        - IpProtocol: tcp
+          FromPort: 5672
+          ToPort: 5674
+          CidrIp: !Ref AdminCidr
+        # Consolas web: 15672 nodo 1, 15673 nodo 2, 15674 nodo 3.
+        - IpProtocol: tcp
+          FromPort: 15672
+          ToPort: 15674
+          CidrIp: !Ref AdminCidr
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AdminCidr
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  # ------------------------------------------------------- RabbitMQ (EC2)
+  # Instancia unica que corre docker-compose.rabbitmq.yml: 3 nodos con colas
+  # quorum, consolas de management y la cookie Erlang compartida. El user data
+  # instala Docker, clona el repo y levanta el cluster.
+  RabbitMQInstance:
+    Type: AWS::EC2::Instance
+    # La instancia necesita salida a Internet para instalar Docker y clonar el
+    # repo: espera a que la subred tenga la ruta al Internet Gateway.
+    DependsOn:
+      - PublicSubnet1RouteTableAssociation
+      - InternetRoute
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref RabbitMQInstanceType
+      KeyName: !Ref KeyName
+      SubnetId: !Ref PublicSubnet1
+      PrivateIpAddress: !Ref RabbitMQPrivateIp
+      # La Elastic IP se asocia despues de crear la instancia; el user data
+      # espera conectividad antes de instalar Docker o clonar el repo.
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            DeleteOnTermination: true
+      SecurityGroupIds:
+        - !Ref RabbitMQSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-rabbitmq'
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            set -euo pipefail
+            APP_DIR=/opt/pedidos360
+            REPO_URL='${RepoUrl}'
+            BRANCH='${Branch}'
+
+            # La Elastic IP se asocia unos segundos despues de crear la
+            # instancia. Espera salida a Internet antes de instalar nada.
+            online=0
+            for i in $(seq 1 60); do
+              if curl -fsS --max-time 5 -o /dev/null https://get.docker.com; then
+                online=1
+                break
+              fi
+              sleep 5
+            done
+            if [ "$online" -ne 1 ]; then
+              echo "ERROR: la instancia no tiene salida a Internet" >&2
+              exit 1
+            fi
+
+            # 1 GB de swap: el host corre 3 nodos RabbitMQ y el arranque de Docker.
+            if [ ! -f /swapfile ]; then
+              fallocate -l 1G /swapfile
+              chmod 600 /swapfile
+              mkswap /swapfile
+              swapon /swapfile
+              echo '/swapfile none swap sw 0 0' >> /etc/fstab
+            fi
+
+            if ! command -v docker >/dev/null 2>&1; then
+              curl -fsSL https://get.docker.com | sh
+            fi
+            systemctl enable --now docker
+            usermod -aG docker ubuntu || true
+
+            if ! command -v git >/dev/null 2>&1; then
+              apt-get update -y
+              apt-get install -y git
+            fi
+
+            if [ -d "$APP_DIR/.git" ]; then
+              git -C "$APP_DIR" fetch --all
+              git -C "$APP_DIR" checkout "$BRANCH"
+              git -C "$APP_DIR" pull --ff-only
+            else
+              git clone --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
+            fi
+            chown -R ubuntu:ubuntu "$APP_DIR"
+
+            # Credenciales que lee docker-compose.rabbitmq.yml desde .env.
+            # El delimitador va entre comillas para que bash no expanda $,
+            # backticks ni backslashes que vengan en la clave.
+            cat > "$APP_DIR/.env" <<'EOF'
+            RABBITMQ_USER=${RabbitMQUser}
+            RABBITMQ_PASSWORD=${RabbitMQPassword}
+            RABBITMQ_ERLANG_COOKIE=${RabbitMQErlangCookie}
+            EOF
+            chmod 600 "$APP_DIR/.env"
+
+            cd "$APP_DIR"
+            docker compose -f docker-compose.rabbitmq.yml up -d
+            docker compose -f docker-compose.rabbitmq.yml ps
+          - RepoUrl: !Ref RepoUrl
+            Branch: !Ref Branch
+            RabbitMQUser: !Ref RabbitMQUser
+            RabbitMQPassword: !Ref RabbitMQPassword
+            RabbitMQErlangCookie: !Ref RabbitMQErlangCookie
+
+  # IP elastica: la consola web mantiene la misma URL aunque la instancia se
+  # detenga y arranque de nuevo en el laboratorio.
+  RabbitMQElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref RabbitMQInstance
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-rabbitmq-eip'
+
   # ------------------------------------------------------------------ ALB
   LoadBalancer:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
@@ -240,8 +426,10 @@ Resources:
       Family: !Sub '${EnvironmentName}-pedidos360'
       NetworkMode: awsvpc
       RequiresCompatibilities: [FARGATE]
+      # 2 vCPU / 8 GB: el task ahora corre 5 JVM (users, catalog, orders, bff,
+      # rabbit-admin) + PostgreSQL + nginx. Con 4 GB el riesgo de OOM es alto.
       Cpu: "2048"
-      Memory: "4096"
+      Memory: "8192"
       ExecutionRoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/LabRole'
       TaskRoleArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/LabRole'
       ContainerDefinitions:
@@ -369,6 +557,13 @@ Resources:
               Value: !Ref DbPassword
             - Name: CATALOG_URL
               Value: http://localhost:8081
+            # Cluster RabbitMQ de la instancia EC2 (3 nodos, puertos 5672-5674).
+            - Name: RABBITMQ_ADDRESSES
+              Value: !Sub '${RabbitMQInstance.PrivateIp}:5672,${RabbitMQInstance.PrivateIp}:5673,${RabbitMQInstance.PrivateIp}:5674'
+            - Name: RABBITMQ_USER
+              Value: !Ref RabbitMQUser
+            - Name: RABBITMQ_PASSWORD
+              Value: !Ref RabbitMQPassword
           PortMappings:
             - ContainerPort: 8082
           LogConfiguration:
@@ -377,6 +572,28 @@ Resources:
               awslogs-group: !Ref LogGroup
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: orders
+
+        # API de administracion de RabbitMQ (colas, exchanges y bindings).
+        # No es esencial: si el cluster EC2 aun no esta listo, el resto del
+        # sistema sigue funcionando y ECS reintenta.
+        - Name: rabbit-admin
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/pedidos360-rabbit-admin:latest'
+          Essential: false
+          Environment:
+            - Name: RABBITMQ_ADDRESSES
+              Value: !Sub '${RabbitMQInstance.PrivateIp}:5672,${RabbitMQInstance.PrivateIp}:5673,${RabbitMQInstance.PrivateIp}:5674'
+            - Name: RABBITMQ_USER
+              Value: !Ref RabbitMQUser
+            - Name: RABBITMQ_PASSWORD
+              Value: !Ref RabbitMQPassword
+          PortMappings:
+            - ContainerPort: 8084
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: rabbit-admin
 
         - Name: bff
           Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/pedidos360-bff:latest'
@@ -388,6 +605,8 @@ Resources:
               Value: http://localhost:8081
             - Name: ORDERS_URL
               Value: http://localhost:8082
+            - Name: RABBIT_ADMIN_URL
+              Value: http://localhost:8084
             - Name: BFF_PUBLIC_BASE
               Value: !Sub '${Api.ApiEndpoint}'
             - Name: JWT_SECRET
@@ -491,6 +710,9 @@ Outputs:
   ApiGatewayUrl:
     Description: URL del API Gateway (controla todo el sistema, SPA + API)
     Value: !GetAtt Api.ApiEndpoint
+  FrontendUrl:
+    Description: URL de la SPA React (la misma del API Gateway)
+    Value: !GetAtt Api.ApiEndpoint
   AzureRedirectUri:
     Description: URI de redireccion a registrar en Microsoft Entra
     Value: !Sub '${Api.ApiEndpoint}/login/oauth2/code/azure'
@@ -500,3 +722,12 @@ Outputs:
   LoadBalancerDns:
     Description: DNS del balanceador (acceso directo de diagnostico)
     Value: !GetAtt LoadBalancer.DNSName
+  RabbitMQManagementUrl:
+    Description: Consola web de RabbitMQ (usuario RabbitMQUser y la clave del parametro)
+    Value: !Sub 'http://${RabbitMQElasticIp}:15672'
+  RabbitMQAmqpHost:
+    Description: Host AMQP del cluster (puertos 5672, 5673 y 5674)
+    Value: !Ref RabbitMQElasticIp
+  RabbitMQPrivateIp:
+    Description: IP privada del cluster RabbitMQ que usa ECS
+    Value: !GetAtt RabbitMQInstance.PrivateIp

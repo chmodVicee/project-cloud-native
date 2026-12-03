@@ -10,13 +10,20 @@ sirven bajo el mismo origen del API Gateway, que es la única puerta de entrada.
 [ ALB (HTTP :80) ]  →  /api/*, /oauth2/*, /login/*  →  BFF (bff:8080)
                      →  cualquier otra ruta            →  frontend (nginx SPA)
         ▼
-[ ECS Fargate: 1 task con 6 contenedores (misma red localhost) ]
-     ├─ db        postgres:16 + init.sql (users_db, catalog_db, orders_db)
-     ├─ users     8083  (OAuth2 Microsoft + JWT HS512)
-     ├─ catalog   8081
-     ├─ orders    8082
-     ├─ bff       8080  (valida JWT, autoriza por rol y enruta)
-     └─ frontend  80    (nginx sirve la SPA React build)
+[ ECS Fargate: 1 task con 7 contenedores (misma red localhost) ]
+     ├─ db            postgres:16 + init.sql (users_db, catalog_db, orders_db)
+     ├─ users         8083  (OAuth2 Microsoft + JWT HS512)
+     ├─ catalog       8081
+     ├─ orders        8082  (publica eventos en RabbitMQ)
+     ├─ rabbit-admin  8084  (API de colas, exchanges y bindings)
+     ├─ bff           8080  (valida JWT, autoriza por rol y enruta)
+     └─ frontend      80    (nginx sirve la SPA React build)
+
+[ EC2 Ubuntu 24.04: cluster RabbitMQ de 3 nodos (Docker Compose) ]
+     ├─ rabbitmq-1    5672 / 15672
+     ├─ rabbitmq-2    5673 / 15673
+     └─ rabbitmq-3    5674 / 15674
+        └─ ECS llega por la IP privada; la consola web queda tras una IP elástica.
 ```
 
 Al servir la SPA desde el mismo API Gateway, el navegador no tiene CORS ni URLs
@@ -33,19 +40,23 @@ mismo origen y el ALB las reparte por path.
 | `FRONTEND/src/vite-env.d.ts` | Tipos de `import.meta.env` (nuevo) |
 | `FRONTEND/Dockerfile.prod` + `FRONTEND/nginx.conf` | Imagen `pedidos360-frontend`: build + nginx `try_files` para el router SPA |
 | `docker/postgres/Dockerfile` | Imagen `pedidos360-db` con el `init.sql` incluido |
+| `docker-compose.rabbitmq.yml` | Cluster RabbitMQ aislado (3 nodos) para la instancia EC2 |
+| `deploy/aws-ec2/rabbitmq-user-data.sh` | Bootstrap manual del cluster RabbitMQ (alternativa al user data del stack) |
 | `deploy/aws/*` | Plantilla, scripts y esta guía |
+| `.github/workflows/deploy.yml` | CI (tests + build SPA) y CD (ECR + CloudFormation + ECS) |
 
 ## Requisitos previos
 
-1. **Cuenta de AWS** con permisos para: `ECR`, `ECS/Fargate`, `CloudFormation`, `ALB/EC2 (VPC)`,
-   `API Gateway v2`, `IAM`, `CloudWatch Logs`.
+1. **Cuenta de AWS** con permisos para: `ECR`, `ECS/Fargate`, `CloudFormation`, `EC2/VPC`
+   (incluye AMI pública por SSM y Elastic IP), `ALB`, `API Gateway v2`, `CloudWatch Logs`.
 2. **AWS CLI v2** configurado (`aws configure`).
 3. **Docker** (para buildear y subir las imágenes) y `python3` (para leer outputs).
 4. `.env` en la raíz con `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`,
-   `JWT_SECRET`, `DB_USER`, `DB_PASSWORD`.
+   `JWT_SECRET`, `DB_USER`, `DB_PASSWORD`, `RABBITMQ_PASSWORD` y
+   `RABBITMQ_ERLANG_COOKIE` (ver `.env.example`).
 
-> Costo aproximado: Fargate (0.5 vCPU + 1GB ≈ US$9/mes) + ALB (≈ US$16/mes)
-> + API Gateway (gratis bajo los 300M requests/mes) ≈ **US$25/mes** aprox.
+> Costo aproximado en el laboratorio: Fargate (2 vCPU + 8 GB ≈ US$0.10/h) + ALB
+> (≈ US$16/mes) + EC2 `t3.large` para RabbitMQ (≈ US$0.08/h) + Elastic IP.
 > La base de datos corre dentro de Fargate (volumen efímero): si se reinicia el task,
 > se pierden los datos. Para producción usar AWS RDS.
 >
@@ -66,11 +77,18 @@ chmod +x deploy/aws/*.sh
 ```
 
 El script:
-1. `push-images.sh` → crea 6 repos en ECR (`pedidos360-db/users/catalog/orders/bff/frontend`),
-   los buildea (la SPA se compila dentro de la imagen nginx) y los sube.
+1. `push-images.sh` → crea 7 repos en ECR
+   (`pedidos360-db/users/catalog/orders/rabbit-admin/bff/frontend`), los buildea
+   (la SPA se compila dentro de la imagen nginx) y los sube.
 2. `cloudformation deploy` → VPC, subredes, ALB con reglas por path (SPA vs BFF), ECS
-   (task de 6 contenedores), API Gateway HTTP con ruta `$default` → ALB.
-3. Espera a que el stack termine e imprime la URL del API Gateway y el Redirect URI.
+   (task de 7 contenedores), EC2 con el cluster RabbitMQ, Elastic IP y API Gateway
+   HTTP con ruta `$default` → ALB.
+3. Espera a que el stack termine e imprime la URL de la SPA, la consola de RabbitMQ y
+   los Redirect URI.
+
+> El despliegue tarda unos minutos: la instancia EC2 instala Docker y levanta los 3
+> nodos RabbitMQ en su `user data`. Si el stack termina antes de que el cluster esté
+> listo, `orders` y `rabbit-admin` reintentan la conexión sin tumbar el resto del task.
 
 ### 2) Registrar el Redirect URI en Azure (Microsoft Entra)
 
@@ -93,6 +111,51 @@ curl -I "$API_URL/oauth2/authorization/azure"     # 302 → login de Microsoft
 ```
 
 Luego abre `$API_URL` en el navegador.
+
+## RabbitMQ en EC2
+
+La plantilla crea una instancia EC2 Ubuntu 24.04 (`RabbitMQInstanceType`, por defecto
+`t3.large`) en una subred pública, con una **Elastic IP** y el cluster de 3 nodos de
+[`docker-compose.rabbitmq.yml`](../../docker-compose.rabbitmq.yml). ECS consume el
+cluster por la **IP privada** de la instancia; la consola web se publica en la Elastic
+IP.
+
+| Recurso | Valor |
+|---|---|
+| Consola web | `http://<RabbitMQElasticIp>:15672` (nodos 2 y 3 en `:15673` / `:15674`) |
+| AMQP | `<RabbitMQElasticIp>:5672`, `:5673`, `:5674` |
+| Usuario / clave | `RabbitMQUser` / `RabbitMQPassword` |
+| Acceso permitido | `AdminCidr`: consola, AMQP y SSH. Por defecto, la IP de quien ejecuta `deploy.sh` |
+| Red interna | `TaskSG` (ECS) → `5672-5674` sin pasar por Internet |
+| IP privada | `10.0.1.50` por defecto (`RABBITMQ_PRIVATE_IP`); se mantiene al detener/arrancar |
+| Disco | 20 GiB gp3 para imágenes Docker, datos y logs |
+
+Verificación (la API de management devuelve JSON):
+
+```bash
+RABBIT_URL=$(aws cloudformation describe-stacks --stack-name pedidos360-stack \
+  --query "Stacks[0].Outputs[?OutputKey=='RabbitMQManagementUrl'].OutputValue" --output text)
+RABBIT_HOST=$(aws cloudformation describe-stacks --stack-name pedidos360-stack \
+  --query "Stacks[0].Outputs[?OutputKey=='RabbitMQAmqpHost'].OutputValue" --output text)
+
+curl -sS -o /dev/null -w 'consola HTTP %{http_code}\n' "$RABBIT_URL"
+curl -sS -u "${RABBITMQ_USER:-pedidos360}:$RABBITMQ_PASSWORD" \
+  "http://$RABBIT_HOST:15672/api/nodes" | head -c 500
+```
+
+> Si `10.0.1.50` ya está ocupada por otro recurso de la subred, el stack falla al
+> crear la instancia. En ese caso define `RABBITMQ_PRIVATE_IP` con otra IP libre de
+> `10.0.1.0/24` y vuelve a desplegar.
+
+Los 3 nodos deben aparecer en el JSON. El microservicio `rabbit-admin` se consulta a
+través del BFF (`/api/rabbit/**`) y requiere un JWT con rol `ADMIN`; la consola web de
+RabbitMQ es independiente y usa el usuario/clave del broker.
+
+> **AMI**: se resuelve con el parámetro público de SSM de Ubuntu 24.04. Si el
+> laboratorio bloquea `ssm:GetParameter`, exporta `AMI_ID=ami-...` antes de desplegar.
+>
+> **Cambios de IP**: la Elastic IP mantiene la consola en la misma URL aunque la
+> instancia se detenga/arranque. Los contenedores usan `restart: unless-stopped`.
 
 ## Base de datos en RDS (opcional)
 
@@ -144,8 +207,54 @@ nombre de la base en la URL. Si no defines `DB_URL`, se sigue usando
 `DB_HOST`/`DB_PORT`/`DB_NAME`, por lo que el entorno local no cambia.
 
 > RDS no está incluido en el stack principal a propósito: el laboratorio de AWS
-> Academy tiene cuotas y permisos limitados, y el stack de 6 contenedores debe poder
+> Academy tiene cuotas y permisos limitados, y el stack de 7 contenedores debe poder
 > desplegarse sin depender de RDS. La plantilla es el camino para la entrega final.
+
+## GitHub Actions (CI/CD con credenciales del laboratorio)
+
+El workflow [`.github/workflows/deploy.yml`](../../.github/workflows/deploy.yml) se
+ejecuta:
+
+- en cada **push a `dev`** y en **Pull Requests**: corre los tests de los 6 módulos
+  Maven y compila la SPA (`tsc + vite`).
+- en **push a `dev`** y en **`workflow_dispatch`**: además construye las 7 imágenes,
+  las sube a ECR y ejecuta `deploy/aws/deploy.sh` (CloudFormation + ECS).
+
+### Secrets necesarios
+
+En GitHub: **Settings → Secrets and variables → Actions → New repository secret**.
+
+| Secret | Obligatorio | Contenido |
+|---|---|---|
+| `AWS_ACCESS_KEY_ID` | sí | `AWS Details → Access key` del Learner Lab |
+| `AWS_SECRET_ACCESS_KEY` | sí | `AWS Details → Secret key` |
+| `AWS_SESSION_TOKEN` | sí | `AWS Details → Session token` |
+| `AWS_REGION` | no | Por defecto `us-east-1` |
+| `DB_USER` | no | Por defecto `postgres` |
+| `DB_PASSWORD` | sí | Clave de PostgreSQL (mínimo 8 caracteres) |
+| `JWT_SECRET` | sí | Clave HS512 (mínimo 64 caracteres) |
+| `AZURE_CLIENT_ID` | sí | App registration de Microsoft Entra |
+| `AZURE_CLIENT_SECRET` | sí | Secreto de la app de Azure |
+| `AZURE_TENANT_ID` | sí | Tenant de Azure |
+| `AZURE_ADMIN_DOMAIN` | no | Por defecto `duocuc.cl` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | Login con Google |
+| `RABBITMQ_USER` | no | Por defecto `pedidos360` |
+| `RABBITMQ_PASSWORD` | sí | Clave AMQP del cluster (mínimo 8) |
+| `RABBITMQ_ERLANG_COOKIE` | no | Cookie del cluster |
+| `ADMIN_CIDR` | no | CIDR con acceso a la consola RabbitMQ; si falta queda `0.0.0.0/0` |
+| `KEY_NAME` | no | Key pair EC2; por defecto `vockey` |
+| `RABBITMQ_INSTANCE_TYPE` | no | Por defecto `t3.large` |
+| `RABBITMQ_PRIVATE_IP` | no | IP privada fija del cluster; por defecto `10.0.1.50` (subred `10.0.1.0/24`) |
+| `AMI_ID` | no | Solo si el laboratorio bloquea el parámetro SSM de Ubuntu |
+
+> **Credenciales temporales**: las de AWS Academy caducan (normalmente en unas horas).
+> Antes de cada ejecución hay que actualizar `AWS_ACCESS_KEY_ID`,
+> `AWS_SECRET_ACCESS_KEY` y `AWS_SESSION_TOKEN` en los secrets. Si el workflow falla
+> con `ExpiredToken`, es exactamente eso: renueva las tres y vuelve a lanzarlo.
+>
+> El workflow **no** guarda secretos en el repo: los inyecta como variables de entorno
+> solo en el job de despliegue. `.env`, `labsuser.pem` y `target/` están en
+> `.gitignore`.
 
 ## Comandos útiles
 
@@ -155,6 +264,14 @@ aws logs tail /ecs/pedidos360 --follow
 
 # Estado del servicio ECS
 aws ecs describe-services --cluster pedidos360 --services pedidos360-svc
+
+# Salidas (SPA, consola RabbitMQ, Redirect URI)
+aws cloudformation describe-stacks --stack-name pedidos360-stack \
+  --query 'Stacks[0].Outputs' --output table
+
+# Logs del cluster RabbitMQ (por SSH a la instancia)
+ssh -i labsuser.pem ubuntu@<RabbitMQAmqpHost> \
+  'cd /opt/pedidos360 && sudo docker compose -f docker-compose.rabbitmq.yml ps'
 
 # Actualizar SOLO la SPA (sin tocar backend)
 cd FRONTEND && docker build -f Dockerfile.prod -t pedidos360-frontend:latest . && \

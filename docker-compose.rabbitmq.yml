@@ -1,0 +1,96 @@
+# ---------------------------------------------------------------------------
+# Cluster RabbitMQ de 3 nodos para una instancia EC2 (AWS).
+#
+# Es el mismo cluster de docker-compose.yml, pero aislado para levantarlo solo
+# en la nube: sin Kafka, sin la base de datos y sin los microservicios.
+#
+# Uso local:
+#   docker compose -f docker-compose.rabbitmq.yml up -d
+#
+# Uso en EC2: lo invoca deploy/aws-ec2/rabbitmq-user-data.sh con las variables
+# RABBITMQ_USER, RABBITMQ_PASSWORD y RABBITMQ_ERLANG_COOKIE en .env.
+# ---------------------------------------------------------------------------
+
+services:
+  rabbitmq-1:
+    image: rabbitmq:4.1-management
+    container_name: pedidos360-rabbitmq-1
+    hostname: rabbitmq-1
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-pedidos360}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-pedidos360}
+      # La cookie Erlang debe ser identica en todos los nodos o no se
+      # autentican entre si al formar el cluster.
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-pedidos360-cluster-cookie}
+      RABBITMQ_NODENAME: rabbit@rabbitmq-1
+    volumes:
+      - rabbitmqdata-1:/var/lib/rabbitmq
+      - ./docker/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-cluster.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+
+  rabbitmq-2:
+    image: rabbitmq:4.1-management
+    container_name: pedidos360-rabbitmq-2
+    hostname: rabbitmq-2
+    restart: unless-stopped
+    depends_on:
+      rabbitmq-1:
+        condition: service_healthy
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-pedidos360}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-pedidos360}
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-pedidos360-cluster-cookie}
+      RABBITMQ_NODENAME: rabbit@rabbitmq-2
+    volumes:
+      - rabbitmqdata-2:/var/lib/rabbitmq
+      - ./docker/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-cluster.conf:ro
+    healthcheck:
+      # Solo se considera sano cuando ya se unio al cluster (ve al menos 2 nodos).
+      test: ["CMD-SHELL", "test $$(rabbitmqctl -q eval 'length(rabbit_nodes:list_running()).') -ge 2"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+
+  rabbitmq-3:
+    image: rabbitmq:4.1-management
+    container_name: pedidos360-rabbitmq-3
+    hostname: rabbitmq-3
+    restart: unless-stopped
+    depends_on:
+      rabbitmq-1:
+        condition: service_healthy
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-pedidos360}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-pedidos360}
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-pedidos360-cluster-cookie}
+      RABBITMQ_NODENAME: rabbit@rabbitmq-3
+    volumes:
+      - rabbitmqdata-3:/var/lib/rabbitmq
+      - ./docker/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-cluster.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(rabbitmqctl -q eval 'length(rabbit_nodes:list_running()).') -ge 2"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    ports:
+      - "5674:5672"
+      - "15674:15672"
+
+volumes:
+  rabbitmqdata-1:
+  rabbitmqdata-2:
+  rabbitmqdata-3:

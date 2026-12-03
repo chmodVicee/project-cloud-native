@@ -1,0 +1,127 @@
+name: CI/CD Pedidos360 (AWS)
+
+# CI en cada push/PR a dev y despliegue completo (ECR + CloudFormation + ECS)
+# cuando el push llega a dev o se lanza a mano desde la pestaña Actions.
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+# Evita dos despliegues simultaneos sobre el mismo stack.
+concurrency:
+  group: pedidos360-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: "21"
+  NODE_VERSION: "22"
+
+jobs:
+  # ------------------------------------------------------------------ CI
+  backend:
+    name: Tests ${{ matrix.module }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - ms-pedidos360-users
+          - ms-pedidos360-catalog
+          - ms-pedidos360-orders
+          - ms-pedidos360-kafka
+          - ms-pedidos360-rabbit-admin
+          - ms-pedidos360-bff
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar Java ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Ejecutar tests del modulo
+        run: mvn -B -ntp -f "${{ matrix.module }}/pom.xml" test
+
+  frontend:
+    name: Build SPA
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar Node ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: FRONTEND/package-lock.json
+
+      - name: Instalar dependencias
+        working-directory: FRONTEND
+        run: npm ci
+
+      - name: Compilar la SPA (tsc + vite)
+        working-directory: FRONTEND
+        run: npm run build
+
+  # -------------------------------------------------------------- CD AWS
+  deploy:
+    name: Build, push a ECR y desplegar en AWS
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    # El primer build compila 6 imagenes Java (Maven dentro de Docker) y la SPA.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # Las credenciales de AWS Academy son temporales (incluyen session token).
+      # Hay que renovarlas en Settings -> Secrets and variables -> Actions antes
+      # de cada ejecucion; el workflow falla con ExpiredToken si caducaron.
+      - name: Configurar credenciales del laboratorio
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ secrets.AWS_REGION || 'us-east-1' }}
+
+      - name: Verificar identidad de AWS
+        run: aws sts get-caller-identity
+
+      - name: Construir imagenes, subirlas a ECR y desplegar el stack
+        env:
+          DB_USER: ${{ secrets.DB_USER || 'postgres' }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          JWT_EXPIRATION: ${{ secrets.JWT_EXPIRATION || '86400000' }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_ADMIN_DOMAIN: ${{ secrets.AZURE_ADMIN_DOMAIN || 'duocuc.cl' }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          RABBITMQ_USER: ${{ secrets.RABBITMQ_USER || 'pedidos360' }}
+          RABBITMQ_PASSWORD: ${{ secrets.RABBITMQ_PASSWORD }}
+          RABBITMQ_ERLANG_COOKIE: ${{ secrets.RABBITMQ_ERLANG_COOKIE }}
+          # CIDR con acceso a la consola RabbitMQ. Si no se define, el stack
+          # queda abierto a 0.0.0.0/0 (solo recomendable en el laboratorio).
+          ADMIN_CIDR: ${{ secrets.ADMIN_CIDR }}
+          KEY_NAME: ${{ secrets.KEY_NAME }}
+          RABBITMQ_INSTANCE_TYPE: ${{ secrets.RABBITMQ_INSTANCE_TYPE || 't3.large' }}
+          # IP privada fija dentro de la subred pública 10.0.1.0/24. Mantiene la
+          # dirección aunque la instancia se detenga y arranque de nuevo.
+          RABBITMQ_PRIVATE_IP: ${{ secrets.RABBITMQ_PRIVATE_IP || '10.0.1.50' }}
+          AMI_ID: ${{ secrets.AMI_ID }}
+          # La instancia EC2 clona el mismo repo/rama que disparó el workflow.
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          chmod +x deploy/aws/*.sh
+          ./deploy/aws/deploy.sh

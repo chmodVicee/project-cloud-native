@@ -69,6 +69,21 @@ require AZURE_CLIENT_SECRET
 require AZURE_TENANT_ID
 require RABBITMQ_PASSWORD
 
+# Mismas longitudes minimas que valida CloudFormation: fallar antes de construir
+# y subir las 7 imagenes ahorra varios minutos.
+if (( ${#DB_PASSWORD} < 8 )); then
+  echo "ERROR: DB_PASSWORD debe tener al menos 8 caracteres" >&2
+  exit 1
+fi
+if (( ${#JWT_SECRET} < 64 )); then
+  echo "ERROR: JWT_SECRET debe tener al menos 64 caracteres" >&2
+  exit 1
+fi
+if (( ${#RABBITMQ_PASSWORD} < 8 )); then
+  echo "ERROR: RABBITMQ_PASSWORD debe tener al menos 8 caracteres" >&2
+  exit 1
+fi
+
 RABBITMQ_USER="${RABBITMQ_USER:-pedidos360}"
 RABBITMQ_ERLANG_COOKIE="${RABBITMQ_ERLANG_COOKIE:-pedidos360-cluster-cookie}"
 RABBITMQ_INSTANCE_TYPE="${RABBITMQ_INSTANCE_TYPE:-t3.large}"

@@ -24,7 +24,8 @@ public class DeadLetterConsumer {
 
     @RabbitListener(id = "orders-dead-letters",
             queues = {"${messaging.rabbitmq.queues.notifications.dead-letter-queue}",
-                    "${messaging.rabbitmq.queues.cloud-bridge.dead-letter-queue}"})
+                    "${messaging.rabbitmq.queues.cloud-bridge.dead-letter-queue}",
+                    "${messaging.rabbitmq.queues.audit.dead-letter-queue}"})
     public void onDeadLetter(Message message, Channel channel) throws IOException {
         MessageProperties props = message.getMessageProperties();
         List<Map<String, ?>> xDeath = props.getXDeathHeader();

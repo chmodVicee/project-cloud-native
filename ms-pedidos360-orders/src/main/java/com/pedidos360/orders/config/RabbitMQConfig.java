@@ -30,6 +30,8 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li><b>Notificaciones</b>: {@code exchanges.orders} --(order.#)--> {@code queues.notifications.name}.</li>
  *   <li><b>Puente a la nube</b>: {@code exchanges.orders} --(order.#)--> {@code queues.cloud-bridge.name}
  *   → GCP Pub/Sub (ver {@link PubSubConfig}).</li>
+ *   <li><b>Auditoría</b>: {@code exchanges.orders} --(order.status.*)--> {@code queues.audit.name};
+ *   solo recibe los cambios de estado, no la creación del pedido.</li>
  *   <li><b>Reintentos</b>: {@code exchanges.retry} --(nombre de la cola)--> cola de espera con TTL
  *   {@code retry.delay-ms}; al expirar vuelve a la cola principal por el exchange por defecto.</li>
  *   <li><b>Mensajes muertos</b>: la cola principal rechaza (NACK sin requeue) hacia el DLX
@@ -144,6 +146,44 @@ public class RabbitMQConfig {
                                                 MessagingProperties properties) {
         return BindingBuilder.bind(cloudBridgeDeadLetterQueue).to(deadLetterExchange)
                 .with(properties.queues().cloudBridge().deadLetterQueue());
+    }
+
+    // ---------- Caso de uso: auditoría de cambios de estado ----------
+
+    @Bean
+    public Queue auditQueue(MessagingProperties properties) {
+        return mainQueue(properties, properties.queues().audit());
+    }
+
+    @Bean
+    public Queue auditRetryQueue(MessagingProperties properties) {
+        return retryQueue(properties, properties.queues().audit());
+    }
+
+    @Bean
+    public Queue auditDeadLetterQueue(MessagingProperties properties) {
+        return QueueBuilder.durable(properties.queues().audit().deadLetterQueue()).quorum().build();
+    }
+
+    /** Solo los cambios de estado (order.status.*) llegan a la auditoría; order.created no. */
+    @Bean
+    public Binding auditBinding(Queue auditQueue, TopicExchange ordersExchange, MessagingProperties properties) {
+        return BindingBuilder.bind(auditQueue).to(ordersExchange)
+                .with(properties.routingKeys().statusEvents());
+    }
+
+    @Bean
+    public Binding auditRetryBinding(Queue auditRetryQueue, DirectExchange retryExchange,
+                                     MessagingProperties properties) {
+        return BindingBuilder.bind(auditRetryQueue).to(retryExchange)
+                .with(properties.queues().audit().name());
+    }
+
+    @Bean
+    public Binding auditDeadLetterBinding(Queue auditDeadLetterQueue, DirectExchange deadLetterExchange,
+                                          MessagingProperties properties) {
+        return BindingBuilder.bind(auditDeadLetterQueue).to(deadLetterExchange)
+                .with(properties.queues().audit().deadLetterQueue());
     }
 
     // ---------- Conversión y envío ----------

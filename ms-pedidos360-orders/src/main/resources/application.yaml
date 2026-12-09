@@ -43,6 +43,7 @@ messaging:
       order-created: order.created
       order-status-changed: order.status.changed
       all-order-events: "order.#"
+      status-events: "order.status.*"
     queues:
       notifications:
         name: orders.notifications.queue
@@ -52,6 +53,10 @@ messaging:
         name: orders.cloud-bridge.queue
         retry-queue: orders.cloud-bridge.retry.queue
         dead-letter-queue: orders.cloud-bridge.dlq
+      audit:
+        name: orders.audit.queue
+        retry-queue: orders.audit.retry.queue
+        dead-letter-queue: orders.audit.dlq
     retry:
       max-attempts: ${MESSAGING_RETRY_MAX_ATTEMPTS:3}
       delay-ms: ${MESSAGING_RETRY_DELAY_MS:5000}

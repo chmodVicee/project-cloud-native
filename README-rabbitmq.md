@@ -70,7 +70,7 @@ mensaje se reintenta y termina en la DLQ).
    ▼                              pedidos360.orders.dlx (direct, DLX)
  orders.<caso>.retry.queue           │ routing key = nombre de la DLQ
    │ TTL 5 s, sin consumidores       ▼
-   └──► vuelve a la cola principal   orders.notifications.dlq / orders.cloud-bridge.dlq
+   └──► vuelve a la cola principal   orders.notifications.dlq / orders.cloud-bridge.dlq / orders.audit.dlq
         (exchange por defecto)          │
                                         ▼
                                   DeadLetterConsumer (log del mensaje no entregado + ACK)
@@ -89,8 +89,12 @@ mensaje se reintenta y termina en la DLQ).
 | Cola | `orders.cloud-bridge.queue` | Igual que la de notificaciones, con su DLQ `orders.cloud-bridge.dlq` |
 | Cola | `orders.cloud-bridge.retry.queue` | `x-message-ttl=5000`, DLX `""` → `orders.cloud-bridge.queue` |
 | Cola | `orders.cloud-bridge.dlq` | DLQ del puente a Pub/Sub |
+| Cola | `orders.audit.queue` | Igual que las anteriores, con su DLQ `orders.audit.dlq` |
+| Cola | `orders.audit.retry.queue` | `x-message-ttl=5000`, DLX `""` → `orders.audit.queue` |
+| Cola | `orders.audit.dlq` | DLQ de la auditoría |
 | Binding | exchange `orders` → `notifications.queue` | `order.#` |
 | Binding | exchange `orders` → `cloud-bridge.queue` | `order.#` |
+| Binding | exchange `orders` → `audit.queue` | `order.status.*` (solo cambios de estado, no la creación) |
 | Binding | exchange `retry` → `*.retry.queue` | nombre de la cola principal |
 | Binding | exchange `dlx` → `*.dlq` | nombre de la DLQ |
 
@@ -205,6 +209,7 @@ messaging:
       order-created: order.created             # usada por OrderEventProducer
       order-status-changed: order.status.changed
       all-order-events: "order.#"              # usada en los bindings de las colas
+      status-events: "order.status.*"          # binding de la auditoría (solo cambios de estado)
     queues:
       notifications:                           # un bloque por caso de uso
         name: orders.notifications.queue
@@ -214,6 +219,10 @@ messaging:
         name: orders.cloud-bridge.queue
         retry-queue: orders.cloud-bridge.retry.queue
         dead-letter-queue: orders.cloud-bridge.dlq
+      audit:
+        name: orders.audit.queue
+        retry-queue: orders.audit.retry.queue
+        dead-letter-queue: orders.audit.dlq
     retry:
       max-attempts: ${MESSAGING_RETRY_MAX_ATTEMPTS:3}
       delay-ms: ${MESSAGING_RETRY_DELAY_MS:5000}
@@ -290,7 +299,8 @@ Todos usan `@RabbitListener`, ACK manual y están agrupados por dominio funciona
 |------------|---------|------|
 | `notification/OrderNotificationConsumer` | `orders.notifications.queue` | Verifica que el pedido exista y registra `[NOTIFICACIÓN] Para <email>: ...` |
 | `cloud/OrderCloudBridgeConsumer` | `orders.cloud-bridge.queue` | Reenvía el JSON a Pub/Sub y espera su confirmación |
-| `deadletter/DeadLetterConsumer` | ambas DLQ | Registra `[DLQ ...]` con la cola de origen, el motivo (`x-death`) y el contenido, y hace ACK |
+| `audit/OrderAuditConsumer` | `orders.audit.queue` | Registra `[AUDITORIA] pedido=... RECIBIDO -> CONFIRMADO`; un evento sin estado anterior va a la DLQ |
+| `deadletter/DeadLetterConsumer` | las 3 DLQ | Registra `[DLQ ...]` con la cola de origen, el motivo (`x-death`) y el contenido, y hace ACK |
 | `cloud/PubSubOrderStatusSubscriber` | suscripción de Pub/Sub | Registra `[PUBSUB] ...`; ACK si tiene datos y NACK si no |
 
 Los listeners reciben el `Message` **sin convertir**: la fábrica

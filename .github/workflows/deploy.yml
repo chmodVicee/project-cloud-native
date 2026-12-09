@@ -49,6 +49,17 @@ jobs:
       - name: Ejecutar tests del modulo
         run: mvn -B -ntp -f "${{ matrix.module }}/pom.xml" test
 
+  authorizer:
+    name: Tests Lambda authorizer (JWT en API Gateway)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ejecutar tests del authorizer
+        run: python -m unittest deploy/aws/test_jwt_authorizer.py -v
+
   frontend:
     name: Build SPA
     runs-on: ubuntu-latest
@@ -74,7 +85,7 @@ jobs:
   deploy:
     name: Build, push a ECR y desplegar en AWS
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    needs: [backend, frontend]
+    needs: [backend, authorizer, frontend]
     runs-on: ubuntu-latest
     # El primer build compila 6 imagenes Java (Maven dentro de Docker) y la SPA.
     timeout-minutes: 90

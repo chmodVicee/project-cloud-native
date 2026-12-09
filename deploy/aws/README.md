@@ -6,6 +6,7 @@ sirven bajo el mismo origen del API Gateway, que es la única puerta de entrada.
 ```
 [ SPA React + API ]  →  https://<api-id>.execute-api.<region>.amazonaws.com
         │  API Gateway HTTP ($default: reenvía el path completo)
+        │  ANY /api/{proxy+} → Lambda authorizer (valida el JWT: 401 sin token, 403 inválido)
         ▼
 [ ALB (HTTP :80) ]  →  /api/*, /oauth2/*, /login/*  →  BFF (bff:8080)
                      →  cualquier otra ruta            →  frontend (nginx SPA)
@@ -106,11 +107,39 @@ API_URL=$(aws cloudformation describe-stacks --stack-name pedidos360-stack \
   --query "Stacks[0].Outputs[?OutputKey=='ApiGatewayUrl'].OutputValue" --output text)
 
 curl -i "$API_URL"                                # devuelve el index.html de la SPA
-curl -i "$API_URL/api/catalog/products"           # 401: exige JWT (el ruteo gateway→BFF ok)
+curl -i "$API_URL/api/catalog/products"           # 401 del API Gateway: falta el JWT
+curl -i -H "Authorization: Bearer abc.def.ghi"   "$API_URL/api/catalog/products"                 # 403 del API Gateway: JWT inválido
+curl -i -H "Authorization: Bearer <token>"   "$API_URL/api/catalog/products"                 # 200: el authorizer lo acepta y el BFF responde
 curl -I "$API_URL/oauth2/authorization/azure"     # 302 → login de Microsoft
 ```
 
 Luego abre `$API_URL` en el navegador.
+
+## Validación de JWT en el API Gateway (Lambda authorizer)
+
+El API Gateway valida el JWT **antes** de que la petición llegue al ALB:
+
+| Ruta | Autorización | Para qué |
+|---|---|---|
+| `ANY /api/{proxy+}` | Lambda authorizer `<env>-jwt-authorizer` | Toda la API de negocio |
+| `ANY /api/auth/{proxy+}` | Ninguna | Intercambio del login (aún no hay JWT) |
+| `$default` | Ninguna | SPA, `/oauth2/**` y `/login/**` |
+
+- El authorizer es de tipo `REQUEST` (payload 2.0, respuestas simples) con identity
+  source `$request.header.Authorization`. Sin ese header, el gateway responde **401**
+  sin invocar la Lambda. Si la Lambda rechaza el token, responde **403**.
+- La Lambda (Python 3.12, solo librería estándar, inline en la plantilla) valida lo
+  mismo que el BFF: firma **HS512** con `JWT_SECRET`, `exp`, `iss=pedidos360-users` y
+  `aud=pedidos360-api`. Rechaza `alg` distinto de HS512 (incluido `none`).
+- No usa caché (`AuthorizerResultTtlInSeconds: 0`), así que un token vencido se
+  rechaza de inmediato.
+- Cada decisión queda en CloudWatch Logs `/aws/lambda/<env>-jwt-authorizer`
+  (`{"jwt": "rechazado", "motivo": "firma invalida", ...}`).
+- El BFF sigue validando (defensa en profundidad) y autoriza por rol: un usuario
+  sin rol ADMIN recibe **403** del BFF en `/api/rabbit/**`.
+- Se ejecuta con el rol existente `LabRole`, igual que ECS.
+
+Tests (extraen el código de la plantilla): `python -m unittest deploy/aws/test_jwt_authorizer.py -v`.
 
 ## RabbitMQ en EC2
 

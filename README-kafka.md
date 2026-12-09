@@ -45,7 +45,7 @@ GET /api/kafka/carga/  │ CargaPedidosProducer ──► pedidos-carga ──�
          start         │                                                          │
 GET|POST /api/kafka/send KafkaMessageProducer ──► tutorial-particiones ──► KafkaMessageConsumer
                        └──────────────────────────────────────────────────────────┘
-                                  ▲ cluster: kafka-1, kafka-2, kafka-3 + ZooKeeper
+                                  ▲ cluster: kafka-1, kafka-2, kafka-3 + ZooKeeper x3
 ```
 
 | Elemento | Valor |
@@ -54,7 +54,7 @@ GET|POST /api/kafka/send KafkaMessageProducer ──► tutorial-particiones ─
 | Kafka desde el host | `localhost:9092`, `localhost:9093`, `localhost:9094` |
 | Kafka entre contenedores | `kafka-1:29092`, `kafka-2:29092`, `kafka-3:29092` |
 | Kafka UI | `http://localhost:8086` (el 8080 lo usa el BFF) |
-| ZooKeeper | `localhost:2181` |
+| ZooKeeper (ensemble de 3) | `localhost:2181`, `localhost:2182`, `localhost:2183` |
 
 ---
 
@@ -109,7 +109,7 @@ docker compose -f docker-compose.kafka.yml ps     # los 3 brokers deben quedar "
 **El microservicio fuera de Docker** (con los brokers ya arriba):
 
 ```bash
-docker compose -f docker-compose.kafka.yml up -d zookeeper kafka-1 kafka-2 kafka-3 kafka-ui
+docker compose -f docker-compose.kafka.yml up -d zookeeper-1 zookeeper-2 zookeeper-3 kafka-1 kafka-2 kafka-3 kafka-ui
 cd ms-pedidos360-kafka
 cp .env-example .env
 ./mvnw spring-boot:run

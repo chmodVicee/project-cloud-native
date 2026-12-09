@@ -4,7 +4,7 @@ Levanta en una instancia EC2 el archivo `docker-compose.kafka.yml` del repo:
 
 ```
 EC2 (Ubuntu 24.04, Docker Compose)
- ├─ zookeeper            2181
+ ├─ zookeeper-1..3      2181-2183
  ├─ kafka-1 / 2 / 3      9092 / 9093 / 9094   (cluster de 3 brokers)
  ├─ kafka-ui             8086                 (consola web)
  └─ ms-pedidos360-kafka  8888                 (pipeline + prueba de carga)
@@ -65,7 +65,7 @@ sudo docker compose -f docker-compose.kafka.yml up -d --build
 ## 4) Qué mostrar en la presentación
 
 1. **Docker Compose corriendo en la nube**: por SSH,
-   `docker compose -f docker-compose.kafka.yml ps` muestra zookeeper, los 3 brokers,
+   `docker compose -f docker-compose.kafka.yml ps` muestra los 3 zookeeper, los 3 brokers,
    kafka-ui y el microservicio arriba en la instancia EC2.
 2. **Kafka UI** en `http://<IP_PUBLICA>:8086`:
    - *Brokers*: 3 brokers en línea.

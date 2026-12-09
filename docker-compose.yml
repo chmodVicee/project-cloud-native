@@ -5,7 +5,7 @@
 # aceptar escrituras al caer uno de ellos.
 # La configuracion comun de los nodos esta en docker/rabbitmq/rabbitmq.conf.
 #
-# La plataforma Kafka (ZooKeeper, 3 brokers, Kafka UI y ms-pedidos360-kafka) esta
+# La plataforma Kafka (3 ZooKeeper, 3 brokers, Kafka UI y ms-pedidos360-kafka) esta
 # en docker-compose.kafka.yml, para poder levantarla sola en la nube (EC2).
 # ---------------------------------------------------------------------------
 include:

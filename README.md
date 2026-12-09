@@ -36,7 +36,7 @@ Microsoft Entra ID (Usuarios + Roles)
 | **ms-pedidos360-kafka**    | 8888         | -           | Productor/consumidor Kafka (3.2.1), pipeline de pedidos con Kafka Streams (3.2.2), tuning/pruebas de carga (3.3.2) y administración de topics y consumer groups ([guía](README-kafka.md)) |
 | **RabbitMQ** (cluster de 3 nodos) | 5672-5674 / 15672-15674 | - | Broker de mensajería asíncrona con colas quorum replicadas (AMQP + consola web por nodo) |
 | **Pub/Sub emulator**       | 8085         | -           | Emulador local de Google Cloud Pub/Sub (sin credenciales de GCP) |
-| **Kafka** (cluster de 3 brokers) + ZooKeeper | 9092-9094 / 2181 | - | Topics con 3 particiones y 3 réplicas, definido en `docker-compose.kafka.yml` (UI en `http://localhost:8086`) |
+| **Kafka** (cluster de 3 brokers) + ZooKeeper (3 nodos) | 9092-9094 / 2181-2183 | - | Topics con 3 particiones y 3 réplicas, definido en `docker-compose.kafka.yml` (UI en `http://localhost:8086`) |
 
 **Tecnologías:** Java 21 · Spring Boot · PostgreSQL · RabbitMQ · Kafka · Google Cloud Pub/Sub · JWT · React + Vite · Maven · Docker / Docker Compose · AWS (API Gateway, ALB, ECR, ECS Fargate, CloudFormation)
 
@@ -77,7 +77,7 @@ docker-compose down
 
 ## Ejecución local (sin Docker)
 
-Cada microservicio de negocio necesita PostgreSQL con su base de datos (`users_db`, `catalog_db`, `orders_db`); `orders` y `rabbit-admin` necesitan además el cluster de RabbitMQ (`docker-compose up -d rabbitmq-1 rabbitmq-2 rabbitmq-3 pubsub-emulator`). `ms-pedidos360-kafka` solo necesita Kafka (`docker-compose -f docker-compose.kafka.yml up -d zookeeper kafka-1 kafka-2 kafka-3 kafka-ui`). Requiere un archivo `.env` en cada carpeta usando su `.env-example` (ver [README-kafka.md](README-kafka.md) para el ejemplo Kafka):
+Cada microservicio de negocio necesita PostgreSQL con su base de datos (`users_db`, `catalog_db`, `orders_db`); `orders` y `rabbit-admin` necesitan además el cluster de RabbitMQ (`docker-compose up -d rabbitmq-1 rabbitmq-2 rabbitmq-3 pubsub-emulator`). `ms-pedidos360-kafka` solo necesita Kafka (`docker-compose -f docker-compose.kafka.yml up -d zookeeper-1 zookeeper-2 zookeeper-3 kafka-1 kafka-2 kafka-3 kafka-ui`). Requiere un archivo `.env` en cada carpeta usando su `.env-example` (ver [README-kafka.md](README-kafka.md) para el ejemplo Kafka):
 
 ```bash
 cd ms-pedidos360-users && ./mvnw spring-boot:run      # puerto 8083
@@ -257,8 +257,9 @@ evento JSON en RabbitMQ **después de confirmar la transacción** en la base de 
 |------------|------|----------|
 | `notification/OrderNotificationConsumer` | `orders.notifications.queue` (`order.#`) | Notifica al cliente el nuevo estado (registro `[NOTIFICACIÓN]` en el log) |
 | `cloud/OrderCloudBridgeConsumer` | `orders.cloud-bridge.queue` (`order.#`) | Reenvía el estado al topic de **GCP Pub/Sub** `pedidos360-order-status` |
+| `audit/OrderAuditConsumer` | `orders.audit.queue` (`order.status.*`) | Audita cada cambio de estado (registro `[AUDITORIA]` con estado anterior → nuevo) |
 | `cloud/PubSubOrderStatusSubscriber` | suscripción Pub/Sub `pedidos360-order-status-audit` | Consume desde Pub/Sub y registra `[PUBSUB]` en el log (ACK/NACK de Pub/Sub) |
-| `deadletter/DeadLetterConsumer` | `orders.notifications.dlq`, `orders.cloud-bridge.dlq` | Registra en el log cada mensaje no entregado (cola de origen, motivo y contenido) |
+| `deadletter/DeadLetterConsumer` | `orders.notifications.dlq`, `orders.cloud-bridge.dlq`, `orders.audit.dlq` | Registra en el log cada mensaje no entregado (cola de origen, motivo y contenido) |
 
 Manejo de errores (`messaging/support/MessageRetryHandler`):
 

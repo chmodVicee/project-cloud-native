@@ -35,18 +35,22 @@ public record MessagingProperties(
      * @param orderCreated       routing key del evento "pedido creado" (estado inicial)
      * @param orderStatusChanged routing key del evento "cambio de estado"
      * @param allOrderEvents     patrón topic con el que las colas se suscriben a todos los eventos
+     * @param statusEvents       patrón topic que solo recibe los cambios de estado (no la creación)
      */
     public record RoutingKeys(@NotBlank String orderCreated,
                               @NotBlank String orderStatusChanged,
-                              @NotBlank String allOrderEvents) {
+                              @NotBlank String allOrderEvents,
+                              @NotBlank String statusEvents) {
     }
 
     /**
      * @param notifications ruta del caso de uso "notificar al cliente"
      * @param cloudBridge   ruta del caso de uso "reenviar el estado a GCP Pub/Sub"
+     * @param audit         ruta del caso de uso "auditar los cambios de estado"
      */
     public record Queues(@Valid @NotNull QueueRoute notifications,
-                         @Valid @NotNull QueueRoute cloudBridge) {
+                         @Valid @NotNull QueueRoute cloudBridge,
+                         @Valid @NotNull QueueRoute audit) {
     }
 
     /**

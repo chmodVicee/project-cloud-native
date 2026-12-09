@@ -4,4 +4,4 @@ target/
 node_modules/
 dist/
 requerimientos-ev3.md
-labsuser.pem
+labsuser.pem__pycache__/

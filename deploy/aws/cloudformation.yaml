@@ -689,6 +689,8 @@ Resources:
       IntegrationUri: !Sub 'http://${LoadBalancer.DNSName}'
       PayloadFormatVersion: "1.0"
 
+  # Ruta por defecto, sin autorizacion: la SPA, /oauth2/** y /login/** (el login
+  # todavia no tiene JWT).
   ApiRoute:
     Type: AWS::ApiGatewayV2::Route
     DependsOn: ApiIntegration
@@ -697,9 +699,139 @@ Resources:
       RouteKey: "$default"
       Target: !Sub 'integrations/${ApiIntegration}'
 
+  # ------------------------------------------- Validacion de JWT en el gateway
+  # Toda la API (/api/**) pasa por el Lambda authorizer: el API Gateway rechaza
+  # las peticiones sin JWT (401) o con un JWT invalido (403) antes de llegar al
+  # ALB. El BFF vuelve a validar y ademas autoriza por rol (403 si no es ADMIN).
+  ApiRouteProtected:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: "ANY /api/{proxy+}"
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref ApiJwtAuthorizer
+      Target: !Sub 'integrations/${ApiIntegration}'
+
+  # /api/auth/** es el intercambio del login (publico). Es mas especifica que
+  # /api/{proxy+}, asi que API Gateway la elige primero.
+  ApiRouteAuthPublic:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: "ANY /api/auth/{proxy+}"
+      Target: !Sub 'integrations/${ApiIntegration}'
+
+  ApiJwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref Api
+      Name: !Sub '${EnvironmentName}-jwt-authorizer'
+      AuthorizerType: REQUEST
+      AuthorizerUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${JwtAuthorizerFunction.Arn}/invocations'
+      AuthorizerPayloadFormatVersion: "2.0"
+      EnableSimpleResponses: true
+      # Sin header Authorization el gateway responde 401 sin invocar la Lambda.
+      IdentitySource:
+        - "$request.header.Authorization"
+      # Sin cache: cada peticion se valida (un token vencido se rechaza al instante).
+      AuthorizerResultTtlInSeconds: 0
+
+  JwtAuthorizerPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt JwtAuthorizerFunction.Arn
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/authorizers/${ApiJwtAuthorizer}'
+
+  JwtAuthorizerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${EnvironmentName}-jwt-authorizer'
+      RetentionInDays: 7
+
+  # Valida el JWT propio de ms-pedidos360-users igual que el BFF: HS512 con
+  # JWT_SECRET (bytes UTF-8), iss, aud y exp. Solo libreria estandar de Python,
+  # sin dependencias ni bucket S3. Tests: deploy/aws/test_jwt_authorizer.py
+  JwtAuthorizerFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: JwtAuthorizerLogGroup
+    Properties:
+      FunctionName: !Sub '${EnvironmentName}-jwt-authorizer'
+      Description: Lambda authorizer del API Gateway - valida el JWT de Pedidos360
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !Sub 'arn:aws:iam::${AWS::AccountId}:role/LabRole'
+      MemorySize: 128
+      Timeout: 3
+      Environment:
+        Variables:
+          JWT_SECRET: !Ref JwtSecret
+          JWT_ISSUER: pedidos360-users
+          JWT_AUDIENCE: pedidos360-api
+      Code:
+        ZipFile: |
+          # --- jwt-authorizer:begin ---
+          import base64, hashlib, hmac, json, os, time
+
+
+          def _b64(segment):
+              return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+
+
+          def validate(token, secret, issuer, audience, now=None):
+              """Devuelve los claims o lanza ValueError con el motivo del rechazo."""
+              parts = token.split(".")
+              if len(parts) != 3:
+                  raise ValueError("formato invalido")
+              header_b64, payload_b64, signature_b64 = parts
+              try:
+                  header = json.loads(_b64(header_b64))
+                  claims = json.loads(_b64(payload_b64))
+                  signature = _b64(signature_b64)
+              except Exception:
+                  raise ValueError("token ilegible")
+              if header.get("alg") != "HS512":
+                  raise ValueError("algoritmo no permitido")
+              expected = hmac.new(secret.encode("utf-8"),
+                                  f"{header_b64}.{payload_b64}".encode("ascii"),
+                                  hashlib.sha512).digest()
+              if not hmac.compare_digest(expected, signature):
+                  raise ValueError("firma invalida")
+              now = time.time() if now is None else now
+              exp = claims.get("exp")
+              if not isinstance(exp, (int, float)) or exp <= now:
+                  raise ValueError("token expirado")
+              if claims.get("iss") != issuer:
+                  raise ValueError("issuer invalido")
+              aud = claims.get("aud")
+              if audience not in (aud if isinstance(aud, list) else [aud]):
+                  raise ValueError("audience invalida")
+              return claims
+
+
+          def handler(event, context):
+              headers = event.get("headers") or {}
+              auth = headers.get("authorization") or headers.get("Authorization") or ""
+              path = event.get("rawPath", "")
+              if not auth.startswith("Bearer "):
+                  print(json.dumps({"jwt": "rechazado", "motivo": "sin Bearer", "path": path}))
+                  return {"isAuthorized": False}
+              try:
+                  claims = validate(auth[7:], os.environ["JWT_SECRET"],
+                                    os.environ.get("JWT_ISSUER", "pedidos360-users"),
+                                    os.environ.get("JWT_AUDIENCE", "pedidos360-api"))
+              except ValueError as ex:
+                  print(json.dumps({"jwt": "rechazado", "motivo": str(ex), "path": path}))
+                  return {"isAuthorized": False}
+              print(json.dumps({"jwt": "aceptado", "sub": claims.get("sub"), "path": path}))
+              return {"isAuthorized": True,
+                      "context": {"sub": str(claims.get("sub", "")), "role": str(claims.get("role", ""))}}
+          # --- jwt-authorizer:end ---
+
   ApiStage:
     Type: AWS::ApiGatewayV2::Stage
-    DependsOn: ApiRoute
+    DependsOn: [ApiRoute, ApiRouteProtected, ApiRouteAuthPublic]
     Properties:
       ApiId: !Ref Api
       StageName: "$default"

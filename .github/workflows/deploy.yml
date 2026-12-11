@@ -126,9 +126,8 @@ jobs:
           ADMIN_CIDR: ${{ secrets.ADMIN_CIDR }}
           KEY_NAME: ${{ secrets.KEY_NAME }}
           RABBITMQ_INSTANCE_TYPE: ${{ secrets.RABBITMQ_INSTANCE_TYPE || 't3.large' }}
-          # IP privada fija dentro de la subred pública 10.0.1.0/24. Mantiene la
-          # dirección aunque la instancia se detenga y arranque de nuevo.
-          RABBITMQ_PRIVATE_IP: ${{ secrets.RABBITMQ_PRIVATE_IP || '10.0.1.50' }}
+          # La IP privada de la instancia RabbitMQ es dinámica: ECS la toma del
+          # stack y la consola web queda detrás de la Elastic IP.
           AMI_ID: ${{ secrets.AMI_ID }}
           # La instancia EC2 clona el mismo repo/rama que disparó el workflow.
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git

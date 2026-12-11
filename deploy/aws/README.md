@@ -156,7 +156,7 @@ IP.
 | Usuario / clave | `RabbitMQUser` / `RabbitMQPassword` |
 | Acceso permitido | `AdminCidr`: consola, AMQP y SSH. Por defecto, la IP de quien ejecuta `deploy.sh` |
 | Red interna | `TaskSG` (ECS) → `5672-5674` sin pasar por Internet |
-| IP privada | `10.0.1.50` por defecto (`RABBITMQ_PRIVATE_IP`); se mantiene al detener/arrancar |
+| IP privada | dinámica; ECS la toma del stack (`!GetAtt RabbitMQInstance.PrivateIp`) |
 | Disco | 20 GiB gp3 para imágenes Docker, datos y logs |
 
 Verificación (la API de management devuelve JSON):
@@ -172,9 +172,14 @@ curl -sS -u "${RABBITMQ_USER:-pedidos360}:$RABBITMQ_PASSWORD" \
   "http://$RABBIT_HOST:15672/api/nodes" | head -c 500
 ```
 
-> Si `10.0.1.50` ya está ocupada por otro recurso de la subred, el stack falla al
-> crear la instancia. En ese caso define `RABBITMQ_PRIVATE_IP` con otra IP libre de
-> `10.0.1.0/24` y vuelve a desplegar.
+> La instancia **no** usa IP privada fija. Así CloudFormation puede reemplazarla
+> (por ejemplo cuando el parámetro SSM resuelve una AMI nueva de Ubuntu) sin chocar
+> con una IP ya ocupada por la instancia anterior. La consola web sigue estable por
+> la Elastic IP y ECS actualiza su `RABBITMQ_ADDRESSES` con la IP nueva.
+>
+> Un reemplazo de la instancia **reinicia el cluster RabbitMQ** y pierde las colas
+> (los datos viven en el disco efímero de la EC2). Para evitarlo, fija `AMI_ID` con
+> una AMI concreta y no dependas de la AMI `current` de SSM.
 
 Los 3 nodos deben aparecer en el JSON. El microservicio `rabbit-admin` se consulta a
 través del BFF (`/api/rabbit/**`) y requiere un JWT con rol `ADMIN`; la consola web de
@@ -273,8 +278,7 @@ En GitHub: **Settings → Secrets and variables → Actions → New repository s
 | `ADMIN_CIDR` | no | CIDR con acceso a la consola RabbitMQ; si falta queda `0.0.0.0/0` |
 | `KEY_NAME` | no | Key pair EC2; por defecto `vockey` |
 | `RABBITMQ_INSTANCE_TYPE` | no | Por defecto `t3.large` |
-| `RABBITMQ_PRIVATE_IP` | no | IP privada fija del cluster; por defecto `10.0.1.50` (subred `10.0.1.0/24`) |
-| `AMI_ID` | no | Solo si el laboratorio bloquea el parámetro SSM de Ubuntu |
+| `AMI_ID` | no | AMI concreta; recomendable para evitar que la AMI `current` de SSM reemplace la instancia |
 
 > **Credenciales temporales**: las de AWS Academy caducan (normalmente en unas horas).
 > Antes de cada ejecución hay que actualizar `AWS_ACCESS_KEY_ID`,

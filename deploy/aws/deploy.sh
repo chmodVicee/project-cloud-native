@@ -139,12 +139,22 @@ if [[ -n "${AMI_ID:-}" ]]; then
   PARAMS+=(AmiId="$AMI_ID")
 fi
 
-aws cloudformation deploy \
+if ! aws cloudformation deploy \
   --stack-name "$STACK" \
   --template-file "$ROOT/deploy/aws/cloudformation.yaml" \
   --region "$REGION" \
   --no-fail-on-empty-changeset \
-  --parameter-overrides "${PARAMS[@]}"
+  --parameter-overrides "${PARAMS[@]}"; then
+  echo "" >&2
+  echo "ERROR: el stack $STACK no alcanzo CREATE/UPDATE_COMPLETE." >&2
+  echo "Eventos con fallo (el motivo real esta en ResourceStatusReason):" >&2
+  aws cloudformation describe-stack-events \
+    --stack-name "$STACK" \
+    --region "$REGION" \
+    --query 'StackEvents[?contains(ResourceStatus, `FAILED`)].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]' \
+    --output table >&2 || true
+  exit 1
+fi
 
 echo "==> Paso 3: salidas del stack"
 OUT="$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" --query 'Stacks[0].Outputs' --output json)"

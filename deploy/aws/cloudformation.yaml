@@ -687,6 +687,11 @@ Resources:
       IntegrationMethod: ANY
       IntegrationUri: !Sub 'http://${LoadBalancer.DNSName}'
       PayloadFormatVersion: "1.0"
+      # Sin esto, las rutas con {proxy+} llaman al URI tal cual (path "/") y caen
+      # en la SPA; solo $default reenvia el path original. Con overwrite:path
+      # todas las rutas llegan al ALB con el path pedido.
+      RequestParameters:
+        overwrite:path: "$request.path"
 
   # Ruta por defecto, sin autorizacion: la SPA, /oauth2/** y /login/** (el login
   # todavia no tiene JWT).

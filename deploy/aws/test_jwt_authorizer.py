@@ -102,5 +102,12 @@ class JwtAuthorizerTest(unittest.TestCase):
         self.assertFalse(self.call("Bearer " + make_token(valid_claims(), alg="HS256"))["isAuthorized"])
 
 
+class ApiGatewayRoutingTest(unittest.TestCase):
+
+    def test_integracion_reenvia_el_path_original(self):
+        # Sin overwrite:path, las rutas /api/{proxy+} llegan al ALB como "/" (la SPA).
+        self.assertIn('overwrite:path: "$request.path"', TEMPLATE.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

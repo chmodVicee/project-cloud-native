@@ -67,10 +67,6 @@ Parameters:
     Type: String
     Default: t3.large
     Description: Tipo de instancia EC2 para los 3 nodos RabbitMQ
-  RabbitMQPrivateIp:
-    Type: String
-    Default: 10.0.1.50
-    Description: IP privada fija del cluster RabbitMQ (debe pertenecer a PublicSubnet1CIDR)
   AdminCidr:
     Type: String
     Default: 0.0.0.0/0
@@ -237,7 +233,10 @@ Resources:
       InstanceType: !Ref RabbitMQInstanceType
       KeyName: !Ref KeyName
       SubnetId: !Ref PublicSubnet1
-      PrivateIpAddress: !Ref RabbitMQPrivateIp
+      # La IP privada es dinamica: CloudFormation puede reemplazar la instancia
+      # (por ejemplo si cambia la AMI) sin chocar con una IP fija ya ocupada.
+      # ECS la resuelve con !GetAtt RabbitMQInstance.PrivateIp y la consola web
+      # mantiene una direccion estable gracias a la Elastic IP.
       # La Elastic IP se asocia despues de crear la instancia; el user data
       # espera conectividad antes de instalar Docker o clonar el repo.
       BlockDeviceMappings:
